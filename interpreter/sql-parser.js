@@ -75,62 +75,102 @@ class Lexer {
       let bestPattern = null;
       let bestMatch = null;
       const candidates = [];
+      const remainingLen = this.input.length - this.position;
+      let windowSize = remainingLen < 4096 ? remainingLen : 4096;
+      if (this.input[this.position] === '/' && this.input[this.position + 1] === '*') {
+        const closeComment = this.input.indexOf('*/', this.position + 2);
+        const needed = closeComment >= 0 ? (closeComment + 2 - this.position) : remainingLen;
+        if (needed > windowSize) {
+          windowSize = needed < remainingLen ? needed : remainingLen;
+        }
+      }
 
       const isGenericNameType = (type) => (
         type === 'Name' || type === 'NameChar' || type === 'NameStartChar'
       );
 
-      for (const pattern of this.tokenPatterns) {
-        // Template spans are synthesized only when a closing brace ends the
-        // active interpolation. Their raw patterns must not consume ordinary
-        // braces from nested expressions.
-        if (pattern.type === 'TemplateMiddle' || pattern.type === 'TemplateTail') {
-          continue;
-        }
+      while (true) {
+        let remainingInput = this.input.substring(this.position, this.position + windowSize);
+        bestPattern = null;
+        bestMatch = null;
+        candidates.length = 0;
 
-        const regex = pattern.regex;
-        const match = this.input.substring(this.position).match(regex);
+        for (const pattern of this.tokenPatterns) {
+          // Template spans are synthesized only when a closing brace ends the
+          // active interpolation. Their raw patterns must not consume ordinary
+          // braces from nested expressions.
+          if (pattern.type === 'TemplateMiddle' || pattern.type === 'TemplateTail') {
+            continue;
+          }
 
-        if (match && match.index === 0 && match[0].length > 0) {
-          let effectivePattern = pattern;
-          let effectiveMatch = match;
-          // When parsing template expressions, disambiguate closing brace as template span boundary.
-          if (this.templateDepth > 0
-            && pattern.type === 'TOKEN__7D_'
-            && this.currentTemplateBraceDepth() === 0) {
-            if (this.isTemplateSpanPattern(this.position, 'TemplateMiddle')) {
-              const templateMiddle = this.tokenPatterns.find((candidate) => candidate.type === 'TemplateMiddle');
-              const templateMatch = templateMiddle
-                ? this.input.substring(this.position).match(templateMiddle.regex)
-                : null;
-              if (templateMatch && templateMatch.index === 0 && templateMatch[0].length > 0) {
-                effectivePattern = templateMiddle;
-                effectiveMatch = templateMatch;
-              }
-            } else if (this.isTemplateSpanPattern(this.position, 'TemplateTail')) {
-              const templateTail = this.tokenPatterns.find((candidate) => candidate.type === 'TemplateTail');
-              const templateMatch = templateTail
-                ? this.input.substring(this.position).match(templateTail.regex)
-                : null;
-              if (templateMatch && templateMatch.index === 0 && templateMatch[0].length > 0) {
-                effectivePattern = templateTail;
-                effectiveMatch = templateMatch;
+          const regex = pattern.regex;
+          let match = remainingInput.match(regex);
+          while (match && match.index === 0 && match[0].length === windowSize && this.position + windowSize < this.input.length) {
+            const nextWindowSize = windowSize * 2;
+            windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
+            remainingInput = this.input.substring(this.position, this.position + windowSize);
+            match = remainingInput.match(regex);
+          }
+
+          if (match && match.index === 0 && match[0].length > 0) {
+            let effectivePattern = pattern;
+            let effectiveMatch = match;
+            // When parsing template expressions, disambiguate closing brace as template span boundary.
+            if (this.templateDepth > 0
+              && pattern.type === 'TOKEN__7D_'
+              && this.currentTemplateBraceDepth() === 0) {
+              if (this.isTemplateSpanPattern(this.position, 'TemplateMiddle')) {
+                const templateMiddle = this.tokenPatterns.find((candidate) => candidate.type === 'TemplateMiddle');
+                let templateMatch = templateMiddle
+                  ? remainingInput.match(templateMiddle.regex)
+                  : null;
+                while (templateMatch && templateMatch.index === 0 && templateMatch[0].length === windowSize && this.position + windowSize < this.input.length) {
+                  const nextWindowSize = windowSize * 2;
+                  windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
+                  remainingInput = this.input.substring(this.position, this.position + windowSize);
+                  templateMatch = remainingInput.match(templateMiddle.regex);
+                }
+                if (templateMatch && templateMatch.index === 0 && templateMatch[0].length > 0) {
+                  effectivePattern = templateMiddle;
+                  effectiveMatch = templateMatch;
+                }
+              } else if (this.isTemplateSpanPattern(this.position, 'TemplateTail')) {
+                const templateTail = this.tokenPatterns.find((candidate) => candidate.type === 'TemplateTail');
+                let templateMatch = templateTail
+                  ? remainingInput.match(templateTail.regex)
+                  : null;
+                while (templateMatch && templateMatch.index === 0 && templateMatch[0].length === windowSize && this.position + windowSize < this.input.length) {
+                  const nextWindowSize = windowSize * 2;
+                  windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
+                  remainingInput = this.input.substring(this.position, this.position + windowSize);
+                  templateMatch = remainingInput.match(templateTail.regex);
+                }
+                if (templateMatch && templateMatch.index === 0 && templateMatch[0].length > 0) {
+                  effectivePattern = templateTail;
+                  effectiveMatch = templateMatch;
+                }
               }
             }
-          }
 
-          candidates.push({ pattern: effectivePattern, match: effectiveMatch });
-          if (!bestMatch
-              || effectiveMatch[0].length > bestMatch[0].length
-              || (effectiveMatch[0].length === bestMatch[0].length && effectivePattern.skip && !bestPattern.skip)
-              || (effectiveMatch[0].length === bestMatch[0].length
-                  && bestPattern
-                  && isGenericNameType(bestPattern.type)
-                  && !isGenericNameType(effectivePattern.type))) {
-            bestPattern = effectivePattern;
-            bestMatch = effectiveMatch;
+            candidates.push({ pattern: effectivePattern, match: effectiveMatch });
+            if (!bestMatch
+                || effectiveMatch[0].length > bestMatch[0].length
+                || (effectiveMatch[0].length === bestMatch[0].length && effectivePattern.skip && !bestPattern.skip)
+                || (effectiveMatch[0].length === bestMatch[0].length
+                    && bestPattern
+                    && isGenericNameType(bestPattern.type)
+                    && !isGenericNameType(effectivePattern.type))) {
+              bestPattern = effectivePattern;
+              bestMatch = effectiveMatch;
+            }
           }
         }
+
+        if (bestMatch || windowSize >= remainingLen) {
+          break;
+        }
+        const nextWindowSize = windowSize * 2;
+        windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
       }
 
       // Inside character classes, prefer Char/CharCode/CharRange-like tokens
@@ -209,8 +249,6 @@ class Lexer {
   }
 }
 
-const __BACKTRACK_ERROR = new Error('Backtrack');
-
 class Parser {
   constructor(input, eventHandler = null) {
     this.lexer = new Lexer(input);
@@ -241,13 +279,13 @@ class Parser {
         this.errors.length = 0;
         this.errors.push(errObj);
       }
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this.eventHandler && typeof this.eventHandler.terminal === 'function') {
       this.eventHandler.terminal(expectedType, token.value, this.position);
     }
     this.position++;
-    return token;
+    return true;
   }
   
   match(expectedType) {
@@ -281,14 +319,14 @@ class Parser {
         this.errors.length = 0;
         this.errors.push(errObj);
       }
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
     if (this.eventHandler && typeof this.eventHandler.terminal === 'function') {
       this.eventHandler.terminal(token.type, token.value, this.position);
     }
     this.position++;
-    return token;
+    return true;
   }
 
   markEventState() {
@@ -310,38 +348,24 @@ class Parser {
     return `Syntax error: expected ${err.expected}, got ${err.found}`;
   }
   parse() {
-    const prevStackTraceLimit = Error.stackTraceLimit;
-    Error.stackTraceLimit = 0;
-    let result;
-    let parseErr = null;
-    try {
-      result = this.parseSqlScript();
-    } catch (e) {
-      parseErr = e;
-    } finally {
-      Error.stackTraceLimit = prevStackTraceLimit;
-    }
-    if (parseErr !== null) {
-      if (parseErr === __BACKTRACK_ERROR) {
-        const err = this._lastError || this.errors[this.errors.length - 1];
-        throw new Error(err ? `Expected '${err.expected}', got '${err.found}'` : this.getErrorMessage());
-      }
-      throw parseErr;
+    if (!this.parseSqlScript()) {
+      const err = this._lastError || this.errors[this.errors.length - 1];
+      throw new Error(err ? `Expected '${err.expected}', got '${err.found}'` : this.getErrorMessage());
     }
     const next = this.peek();
     if (!next && this.position === this.tokens.length) {
-      return result;
+      return undefined;
     }
     if (!next || next.type !== 'EOF') {
       throw new Error(`Unexpected token at end: ${next ? next.type : 'EOF(consumed)'}`);
     }
-    return result;
+    return undefined;
   }
   parseSqlScript() {
     const __memoStart = this.position;
     const __memoKey = 'SqlScript@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -350,76 +374,85 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SqlScript', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseSqlScriptBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SqlScript', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SqlScript', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSqlScriptBody() {
     while (this.match('TOKEN__3B_')) { /* zero or more matched */ }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.parseSqlStatement();
+      let _ok_1 = true;
+    if (!this.parseSqlStatement()) { _ok_1 = false; }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3B_');
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__3B_')) { _ok_2 = false; }
+      if (_ok_2) {
     while (this.match('TOKEN__3B_')) { /* zero or more matched */ }
-    this.parseSqlStatement();
-      } catch (e) {
+      }
+      if (_ok_2) {
+    if (!this.parseSqlStatement()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
+      }
+      if (_ok_1) {
     while (this.match('TOKEN__3B_')) { /* zero or more matched */ }
-      } catch (e) {
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('EOF');
+    if (!this.consume('EOF')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SqlScript', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SqlScript', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseSqlStatement() {
     const __memoStart = this.position;
     const __memoKey = 'SqlStatement@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -428,21 +461,45 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SqlStatement', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseSqlStatementBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SqlStatement', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SqlStatement', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSqlStatementBody() {
     // Optional: try parsing ExplainPrefix
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseExplainPrefix();
-      } catch(e) {
+      if (!this.parseExplainPrefix()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -453,10 +510,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseAlterTableStmt();
+        let _ok_1 = true;
+    if (!this.parseAlterTableStmt()) { _ok_1 = false; }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -464,10 +522,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseAnalyzeStmt();
+        let _ok_2 = true;
+    if (!this.parseAnalyzeStmt()) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -475,10 +534,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseAttachStmt();
+        let _ok_3 = true;
+    if (!this.parseAttachStmt()) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -486,10 +546,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseBeginStmt();
+        let _ok_4 = true;
+    if (!this.parseBeginStmt()) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -497,10 +558,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseCommitStmt();
+        let _ok_5 = true;
+    if (!this.parseCommitStmt()) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -508,10 +570,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseCreateIndexStmt();
+        let _ok_6 = true;
+    if (!this.parseCreateIndexStmt()) { _ok_6 = false; }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -519,10 +582,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseCreateTableStmt();
+        let _ok_7 = true;
+    if (!this.parseCreateTableStmt()) { _ok_7 = false; }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -530,10 +594,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseCreateTriggerStmt();
+        let _ok_8 = true;
+    if (!this.parseCreateTriggerStmt()) { _ok_8 = false; }
+        if (_ok_8) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -541,10 +606,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseCreateViewStmt();
+        let _ok_9 = true;
+    if (!this.parseCreateViewStmt()) { _ok_9 = false; }
+        if (_ok_9) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -552,10 +618,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseCreateVirtualTableStmt();
+        let _ok_10 = true;
+    if (!this.parseCreateVirtualTableStmt()) { _ok_10 = false; }
+        if (_ok_10) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -563,10 +630,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseDeleteStmt();
+        let _ok_11 = true;
+    if (!this.parseDeleteStmt()) { _ok_11 = false; }
+        if (_ok_11) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -574,10 +642,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseDetachStmt();
+        let _ok_12 = true;
+    if (!this.parseDetachStmt()) { _ok_12 = false; }
+        if (_ok_12) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -585,10 +654,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseDropIndexStmt();
+        let _ok_13 = true;
+    if (!this.parseDropIndexStmt()) { _ok_13 = false; }
+        if (_ok_13) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -596,10 +666,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseDropTableStmt();
+        let _ok_14 = true;
+    if (!this.parseDropTableStmt()) { _ok_14 = false; }
+        if (_ok_14) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -607,10 +678,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseDropTriggerStmt();
+        let _ok_15 = true;
+    if (!this.parseDropTriggerStmt()) { _ok_15 = false; }
+        if (_ok_15) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -618,10 +690,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseDropViewStmt();
+        let _ok_16 = true;
+    if (!this.parseDropViewStmt()) { _ok_16 = false; }
+        if (_ok_16) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -629,10 +702,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseInsertStmt();
+        let _ok_17 = true;
+    if (!this.parseInsertStmt()) { _ok_17 = false; }
+        if (_ok_17) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -640,10 +714,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parsePragmaStmt();
+        let _ok_18 = true;
+    if (!this.parsePragmaStmt()) { _ok_18 = false; }
+        if (_ok_18) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -651,10 +726,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseReindexStmt();
+        let _ok_19 = true;
+    if (!this.parseReindexStmt()) { _ok_19 = false; }
+        if (_ok_19) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -662,10 +738,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseReleaseStmt();
+        let _ok_20 = true;
+    if (!this.parseReleaseStmt()) { _ok_20 = false; }
+        if (_ok_20) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -673,10 +750,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseRollbackStmt();
+        let _ok_21 = true;
+    if (!this.parseRollbackStmt()) { _ok_21 = false; }
+        if (_ok_21) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -684,10 +762,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSavepointStmt();
+        let _ok_22 = true;
+    if (!this.parseSavepointStmt()) { _ok_22 = false; }
+        if (_ok_22) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -695,10 +774,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSelectStmt();
+        let _ok_23 = true;
+    if (!this.parseSelectStmt()) { _ok_23 = false; }
+        if (_ok_23) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -706,10 +786,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseUpdateStmt();
+        let _ok_24 = true;
+    if (!this.parseUpdateStmt()) { _ok_24 = false; }
+        if (_ok_24) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -717,49 +798,25 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseVacuumStmt();
+        let _ok_25 = true;
+    if (!this.parseVacuumStmt()) { _ok_25 = false; }
+        if (_ok_25) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SqlStatement', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SqlStatement', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseExplainPrefix() {
     const __memoStart = this.position;
     const __memoKey = 'ExplainPrefix@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -768,60 +825,63 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ExplainPrefix', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_EXPLAIN');
+    const __ok = this._parseExplainPrefixBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ExplainPrefix', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ExplainPrefix', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseExplainPrefixBody() {
+    if (!this.consume('KW_EXPLAIN')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_QUERY');
-    this.consume('KW_PLAN');
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_QUERY')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('KW_PLAN')) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ExplainPrefix', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ExplainPrefix', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseAlterTableStmt() {
     const __memoStart = this.position;
     const __memoKey = 'AlterTableStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -830,29 +890,60 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('AlterTableStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_ALTER');
-    this.consume('KW_TABLE');
-    this.parseQualifiedTableRef();
+    const __ok = this._parseAlterTableStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('AlterTableStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('AlterTableStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseAlterTableStmtBody() {
+    if (!this.consume('KW_ALTER')) { return false; }
+    if (!this.consume('KW_TABLE')) { return false; }
+    if (!this.parseQualifiedTableRef()) { return false; }
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_RENAME');
-    this.consume('KW_TO');
-    this.parseTableName();
+        let _ok_1 = true;
+    if (!this.consume('KW_RENAME')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('KW_TO')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseTableName()) { _ok_1 = false; }
+      }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -860,14 +951,23 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_RENAME');
+        let _ok_2 = true;
+    if (!this.consume('KW_RENAME')) { _ok_2 = false; }
+      if (_ok_2) {
     if (this.match('KW_COLUMN')) { /* optional token matched */ }
-    this.parseColumnName();
-    this.consume('KW_TO');
-    this.parseColumnName();
+      }
+      if (_ok_2) {
+    if (!this.parseColumnName()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.consume('KW_TO')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseColumnName()) { _ok_2 = false; }
+      }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -875,12 +975,17 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ADD');
+        let _ok_3 = true;
+    if (!this.consume('KW_ADD')) { _ok_3 = false; }
+      if (_ok_3) {
     if (this.match('KW_COLUMN')) { /* optional token matched */ }
-    this.parseColumnDef();
+      }
+      if (_ok_3) {
+    if (!this.parseColumnDef()) { _ok_3 = false; }
+      }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -888,51 +993,31 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DROP');
+        let _ok_4 = true;
+    if (!this.consume('KW_DROP')) { _ok_4 = false; }
+      if (_ok_4) {
     if (this.match('KW_COLUMN')) { /* optional token matched */ }
-    this.parseColumnName();
+      }
+      if (_ok_4) {
+    if (!this.parseColumnName()) { _ok_4 = false; }
+      }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('AlterTableStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('AlterTableStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseAnalyzeStmt() {
     const __memoStart = this.position;
     const __memoKey = 'AnalyzeStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -941,28 +1026,55 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('AnalyzeStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_ANALYZE');
+    const __ok = this._parseAnalyzeStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('AnalyzeStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('AnalyzeStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseAnalyzeStmtBody() {
+    if (!this.consume('KW_ANALYZE')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSchemaName();
+        let _ok_2 = true;
+    if (!this.parseSchemaName()) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -970,10 +1082,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseTableOrIndexName();
+        let _ok_3 = true;
+    if (!this.parseTableOrIndexName()) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -981,55 +1094,35 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSchemaName();
-    this.consume('TOKEN__2E_');
-    this.parseTableOrIndexName();
+        let _ok_4 = true;
+    if (!this.parseSchemaName()) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.consume('TOKEN__2E_')) { _ok_4 = false; }
+      }
+      if (_ok_4) {
+    if (!this.parseTableOrIndexName()) { _ok_4 = false; }
+      }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('AnalyzeStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('AnalyzeStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseAttachStmt() {
     const __memoStart = this.position;
     const __memoKey = 'AttachStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1038,52 +1131,53 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('AttachStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_ATTACH');
-    if (this.match('KW_DATABASE')) { /* optional token matched */ }
-    this.parseExpr();
-    this.consume('KW_AS');
-    this.parseSchemaName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseAttachStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('AttachStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('AttachStmt', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('AttachStmt', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('AttachStmt', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseAttachStmtBody() {
+    if (!this.consume('KW_ATTACH')) { return false; }
+    if (this.match('KW_DATABASE')) { /* optional token matched */ }
+    if (!this.parseExpr()) { return false; }
+    if (!this.consume('KW_AS')) { return false; }
+    if (!this.parseSchemaName()) { return false; }
+
+    return true;
   }
   parseBeginStmt() {
     const __memoStart = this.position;
     const __memoKey = 'BeginStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1092,28 +1186,55 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('BeginStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_BEGIN');
+    const __ok = this._parseBeginStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('BeginStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('BeginStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseBeginStmtBody() {
+    if (!this.consume('KW_BEGIN')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DEFERRED');
+        let _ok_2 = true;
+    if (!this.consume('KW_DEFERRED')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -1121,10 +1242,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_IMMEDIATE');
+        let _ok_3 = true;
+    if (!this.consume('KW_IMMEDIATE')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -1132,54 +1254,30 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_EXCLUSIVE');
+        let _ok_4 = true;
+    if (!this.consume('KW_EXCLUSIVE')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
     if (this.match('KW_TRANSACTION')) { /* optional token matched */ }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('BeginStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('BeginStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCommitStmt() {
     const __memoStart = this.position;
     const __memoKey = 'CommitStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1188,24 +1286,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CommitStmt', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseCommitStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CommitStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CommitStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCommitStmtBody() {
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_COMMIT');
+        let _ok_1 = true;
+    if (!this.consume('KW_COMMIT')) { _ok_1 = false; }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -1213,50 +1338,26 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_END');
+        let _ok_2 = true;
+    if (!this.consume('KW_END')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
     if (this.match('KW_TRANSACTION')) { /* optional token matched */ }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CommitStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CommitStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseRollbackStmt() {
     const __memoStart = this.position;
     const __memoKey = 'RollbackStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1265,62 +1366,67 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('RollbackStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_ROLLBACK');
+    const __ok = this._parseRollbackStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('RollbackStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('RollbackStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseRollbackStmtBody() {
+    if (!this.consume('KW_ROLLBACK')) { return false; }
     if (this.match('KW_TRANSACTION')) { /* optional token matched */ }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_TO');
+      let _ok_1 = true;
+    if (!this.consume('KW_TO')) { _ok_1 = false; }
+      if (_ok_1) {
     if (this.match('KW_SAVEPOINT')) { /* optional token matched */ }
-    this.parseSavepointName();
-      } catch (e) {
+      }
+      if (_ok_1) {
+    if (!this.parseSavepointName()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('RollbackStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('RollbackStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseSavepointStmt() {
     const __memoStart = this.position;
     const __memoKey = 'SavepointStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1329,49 +1435,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SavepointStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_SAVEPOINT');
-    this.parseSavepointName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseSavepointStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SavepointStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SavepointStmt', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SavepointStmt', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SavepointStmt', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSavepointStmtBody() {
+    if (!this.consume('KW_SAVEPOINT')) { return false; }
+    if (!this.parseSavepointName()) { return false; }
+
+    return true;
   }
   parseReleaseStmt() {
     const __memoStart = this.position;
     const __memoKey = 'ReleaseStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1380,50 +1487,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ReleaseStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_RELEASE');
-    if (this.match('KW_SAVEPOINT')) { /* optional token matched */ }
-    this.parseSavepointName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseReleaseStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ReleaseStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ReleaseStmt', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ReleaseStmt', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ReleaseStmt', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseReleaseStmtBody() {
+    if (!this.consume('KW_RELEASE')) { return false; }
+    if (this.match('KW_SAVEPOINT')) { /* optional token matched */ }
+    if (!this.parseSavepointName()) { return false; }
+
+    return true;
   }
   parseDetachStmt() {
     const __memoStart = this.position;
     const __memoKey = 'DetachStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1432,50 +1540,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('DetachStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_DETACH');
-    if (this.match('KW_DATABASE')) { /* optional token matched */ }
-    this.parseSchemaName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseDetachStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('DetachStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('DetachStmt', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('DetachStmt', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('DetachStmt', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseDetachStmtBody() {
+    if (!this.consume('KW_DETACH')) { return false; }
+    if (this.match('KW_DATABASE')) { /* optional token matched */ }
+    if (!this.parseSchemaName()) { return false; }
+
+    return true;
   }
   parseVacuumStmt() {
     const __memoStart = this.position;
     const __memoKey = 'VacuumStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1484,22 +1593,46 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('VacuumStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_VACUUM');
+    const __ok = this._parseVacuumStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('VacuumStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('VacuumStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseVacuumStmtBody() {
+    if (!this.consume('KW_VACUUM')) { return false; }
     // Optional: try parsing SchemaName
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaName();
-      } catch(e) {
+      if (!this.parseSchemaName()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -1508,47 +1641,24 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_INTO');
-    this.parseFilename();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_INTO')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseFilename()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('VacuumStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('VacuumStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseReindexStmt() {
     const __memoStart = this.position;
     const __memoKey = 'ReindexStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1557,28 +1667,55 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ReindexStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_REINDEX');
+    const __ok = this._parseReindexStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ReindexStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ReindexStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseReindexStmtBody() {
+    if (!this.consume('KW_REINDEX')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseCollationName();
+        let _ok_2 = true;
+    if (!this.parseCollationName()) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -1586,12 +1723,17 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSchemaName();
-    this.consume('TOKEN__2E_');
-    this.parseTableOrIndexName();
+        let _ok_3 = true;
+    if (!this.parseSchemaName()) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.consume('TOKEN__2E_')) { _ok_3 = false; }
+      }
+      if (_ok_3) {
+    if (!this.parseTableOrIndexName()) { _ok_3 = false; }
+      }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -1599,53 +1741,29 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseTableOrIndexName();
+        let _ok_4 = true;
+    if (!this.parseTableOrIndexName()) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ReindexStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ReindexStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parsePragmaStmt() {
     const __memoStart = this.position;
     const __memoKey = 'PragmaStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1654,41 +1772,68 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('PragmaStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_PRAGMA');
+    const __ok = this._parsePragmaStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('PragmaStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('PragmaStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parsePragmaStmtBody() {
+    if (!this.consume('KW_PRAGMA')) { return false; }
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parsePragmaName();
+    if (!this.parsePragmaName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__3D_');
-    this.parsePragmaValue();
+        let _ok_2 = true;
+    if (!this.consume('TOKEN__3D_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parsePragmaValue()) { _ok_2 = false; }
+      }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -1696,55 +1841,35 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__28_');
-    this.parsePragmaValue();
-    this.consume('TOKEN__29_');
+        let _ok_3 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parsePragmaValue()) { _ok_3 = false; }
+      }
+      if (_ok_3) {
+    if (!this.consume('TOKEN__29_')) { _ok_3 = false; }
+      }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('PragmaStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('PragmaStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parsePragmaValue() {
     const __memoStart = this.position;
     const __memoKey = 'PragmaValue@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1753,142 +1878,152 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('PragmaValue', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parsePragmaValueBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('PragmaValue', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('PragmaValue', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parsePragmaValueBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseSignedNumber();
+      let _ok_1 = true;
+    if (!this.parseSignedNumber()) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseName();
+      let _ok_2 = true;
+    if (!this.parseName()) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('StringLiteral');
+      let _ok_3 = true;
+    if (!this.consume('StringLiteral')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_ON');
+      let _ok_4 = true;
+    if (!this.consume('KW_ON')) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_OFF');
+      let _ok_5 = true;
+    if (!this.consume('KW_OFF')) { _ok_5 = false; }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_TRUE');
+      let _ok_6 = true;
+    if (!this.consume('KW_TRUE')) { _ok_6 = false; }
+      if (_ok_6) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_FALSE');
+      let _ok_7 = true;
+    if (!this.consume('KW_FALSE')) { _ok_7 = false; }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_YES');
+      let _ok_8 = true;
+    if (!this.consume('KW_YES')) { _ok_8 = false; }
+      if (_ok_8) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NO');
+      let _ok_9 = true;
+    if (!this.consume('KW_NO')) { _ok_9 = false; }
+      if (_ok_9) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('PragmaValue', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('PragmaValue', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCreateIndexStmt() {
     const __memoStart = this.position;
     const __memoKey = 'CreateIndexStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -1897,24 +2032,48 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CreateIndexStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CREATE');
+    const __ok = this._parseCreateIndexStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CreateIndexStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CreateIndexStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCreateIndexStmtBody() {
+    if (!this.consume('KW_CREATE')) { return false; }
     if (this.match('KW_UNIQUE')) { /* optional token matched */ }
-    this.consume('KW_INDEX');
+    if (!this.consume('KW_INDEX')) { return false; }
     // Optional: try parsing IfNotExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfNotExists();
-      } catch(e) {
+      if (!this.parseIfNotExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -1923,78 +2082,55 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseIndexName();
-    this.consume('KW_ON');
-    this.parseTableName();
-    this.consume('TOKEN__28_');
-    this.parseIndexedColumn();
+    if (!this.parseIndexName()) { return false; }
+    if (!this.consume('KW_ON')) { return false; }
+    if (!this.parseTableName()) { return false; }
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseIndexedColumn()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseIndexedColumn();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseIndexedColumn()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
+    if (!this.consume('TOKEN__29_')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_WHERE');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('KW_WHERE')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CreateIndexStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CreateIndexStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCreateTableStmt() {
     const __memoStart = this.position;
     const __memoKey = 'CreateTableStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -2003,28 +2139,55 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CreateTableStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CREATE');
+    const __ok = this._parseCreateTableStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CreateTableStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CreateTableStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCreateTableStmtBody() {
+    if (!this.consume('KW_CREATE')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_TEMP');
+        let _ok_2 = true;
+    if (!this.consume('KW_TEMP')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2032,28 +2195,27 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_TEMPORARY');
+        let _ok_3 = true;
+    if (!this.consume('KW_TEMPORARY')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_TABLE');
+    if (!this.consume('KW_TABLE')) { return false; }
     // Optional: try parsing IfNotExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfNotExists();
-      } catch(e) {
+      if (!this.parseIfNotExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -2062,65 +2224,76 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
+    if (!this.parseTableName()) { return false; }
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__28_');
-    this.parseColumnDef();
+        let _ok_4 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.parseColumnDef()) { _ok_4 = false; }
+      }
+      if (_ok_4) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnDef();
-      } catch (e) {
+      let _ok_5 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.parseColumnDef()) { _ok_5 = false; }
+      }
+      if (!_ok_5) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
+      }
+      if (_ok_4) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseTableConstraint();
-      } catch (e) {
+      let _ok_6 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_6 = false; }
+      if (_ok_6) {
+    if (!this.parseTableConstraint()) { _ok_6 = false; }
+      }
+      if (!_ok_6) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_4) {
+    if (!this.consume('TOKEN__29_')) { _ok_4 = false; }
+      }
+      if (_ok_4) {
     // Optional: try parsing TableOptions
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseTableOptions();
-      } catch(e) {
+      if (!this.parseTableOptions()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2128,50 +2301,28 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_AS');
-    this.parseSelectStmt();
+        let _ok_7 = true;
+    if (!this.consume('KW_AS')) { _ok_7 = false; }
+      if (_ok_7) {
+    if (!this.parseSelectStmt()) { _ok_7 = false; }
+      }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CreateTableStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CreateTableStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseColumnDef() {
     const __memoStart = this.position;
     const __memoKey = 'ColumnDef@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -2180,22 +2331,46 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ColumnDef', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseColumnName();
+    const __ok = this._parseColumnDefBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ColumnDef', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ColumnDef', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseColumnDefBody() {
+    if (!this.parseColumnName()) { return false; }
     // Optional: try parsing TypeName
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseTypeName();
-      } catch(e) {
+      if (!this.parseTypeName()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -2203,48 +2378,21 @@ class Parser {
     while (true) {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseColumnConstraint();
-        if (this.position === savePos) break;
-      } catch(e) {
+      if (!this.parseColumnConstraint()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
         break;
       }
+      if (this.position === savePos) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ColumnDef', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ColumnDef', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTypeName() {
     const __memoStart = this.position;
     const __memoKey = 'TypeName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -2253,75 +2401,74 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TypeName', this.position);
     }
-    let __ok = false;
-    try {
-    let count = 0;
-    while (true) {
-      const savePos = this.position;
-      const saveMark = this.markEventState();
-      try {
-        this.parseTypeNameWord();
-        if (this.position === savePos) break;
-        count++;
-      } catch(e) {
-        this.position = savePos;
-        this.restoreEventState(saveMark);
-        break;
+    const __ok = this._parseTypeNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TypeName', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TypeName', this.position);
       }
     }
-    if (count === 0) {
-      throw __BACKTRACK_ERROR;
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTypeNameBody() {
+    {
+      let count = 0;
+      while (true) {
+        const savePos = this.position;
+        const saveMark = this.markEventState();
+        if (!this.parseTypeNameWord()) {
+          this.position = savePos;
+          this.restoreEventState(saveMark);
+          break;
+        }
+        if (this.position === savePos) break;
+        count++;
+      }
+      if (count === 0) {
+        return false;
+      }
     }
     // Optional: try parsing TypeParameters
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseTypeParameters();
-      } catch(e) {
+      if (!this.parseTypeParameters()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TypeName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TypeName', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTypeNameWord() {
     const __memoStart = this.position;
     const __memoKey = 'TypeNameWord@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -2330,392 +2477,427 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TypeNameWord', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseTypeNameWordBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TypeNameWord', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TypeNameWord', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTypeNameWordBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('Identifier');
+      let _ok_1 = true;
+    if (!this.consume('Identifier')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_BIG');
+      let _ok_2 = true;
+    if (!this.consume('KW_BIG')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_BIGINT');
+      let _ok_3 = true;
+    if (!this.consume('KW_BIGINT')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_BINARY');
+      let _ok_4 = true;
+    if (!this.consume('KW_BINARY')) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_BIT');
+      let _ok_5 = true;
+    if (!this.consume('KW_BIT')) { _ok_5 = false; }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_BLOB');
+      let _ok_6 = true;
+    if (!this.consume('KW_BLOB')) { _ok_6 = false; }
+      if (_ok_6) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_BOOLEAN');
+      let _ok_7 = true;
+    if (!this.consume('KW_BOOLEAN')) { _ok_7 = false; }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_CHAR');
+      let _ok_8 = true;
+    if (!this.consume('KW_CHAR')) { _ok_8 = false; }
+      if (_ok_8) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_CHARACTER');
+      let _ok_9 = true;
+    if (!this.consume('KW_CHARACTER')) { _ok_9 = false; }
+      if (_ok_9) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_CLOB');
+      let _ok_10 = true;
+    if (!this.consume('KW_CLOB')) { _ok_10 = false; }
+      if (_ok_10) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_DATE');
+      let _ok_11 = true;
+    if (!this.consume('KW_DATE')) { _ok_11 = false; }
+      if (_ok_11) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_DATETIME');
+      let _ok_12 = true;
+    if (!this.consume('KW_DATETIME')) { _ok_12 = false; }
+      if (_ok_12) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_DECIMAL');
+      let _ok_13 = true;
+    if (!this.consume('KW_DECIMAL')) { _ok_13 = false; }
+      if (_ok_13) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_DOUBLE');
+      let _ok_14 = true;
+    if (!this.consume('KW_DOUBLE')) { _ok_14 = false; }
+      if (_ok_14) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_FLOAT');
+      let _ok_15 = true;
+    if (!this.consume('KW_FLOAT')) { _ok_15 = false; }
+      if (_ok_15) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_INT');
+      let _ok_16 = true;
+    if (!this.consume('KW_INT')) { _ok_16 = false; }
+      if (_ok_16) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_INTEGER');
+      let _ok_17 = true;
+    if (!this.consume('KW_INTEGER')) { _ok_17 = false; }
+      if (_ok_17) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_MEDIUMINT');
+      let _ok_18 = true;
+    if (!this.consume('KW_MEDIUMINT')) { _ok_18 = false; }
+      if (_ok_18) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NATIONAL');
+      let _ok_19 = true;
+    if (!this.consume('KW_NATIONAL')) { _ok_19 = false; }
+      if (_ok_19) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NATIVE');
+      let _ok_20 = true;
+    if (!this.consume('KW_NATIVE')) { _ok_20 = false; }
+      if (_ok_20) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NCHAR');
+      let _ok_21 = true;
+    if (!this.consume('KW_NCHAR')) { _ok_21 = false; }
+      if (_ok_21) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NUMERIC');
+      let _ok_22 = true;
+    if (!this.consume('KW_NUMERIC')) { _ok_22 = false; }
+      if (_ok_22) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NVARCHAR');
+      let _ok_23 = true;
+    if (!this.consume('KW_NVARCHAR')) { _ok_23 = false; }
+      if (_ok_23) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_PRECISION');
+      let _ok_24 = true;
+    if (!this.consume('KW_PRECISION')) { _ok_24 = false; }
+      if (_ok_24) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_REAL');
+      let _ok_25 = true;
+    if (!this.consume('KW_REAL')) { _ok_25 = false; }
+      if (_ok_25) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_SMALLINT');
+      let _ok_26 = true;
+    if (!this.consume('KW_SMALLINT')) { _ok_26 = false; }
+      if (_ok_26) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_TEXT');
+      let _ok_27 = true;
+    if (!this.consume('KW_TEXT')) { _ok_27 = false; }
+      if (_ok_27) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_TIME');
+      let _ok_28 = true;
+    if (!this.consume('KW_TIME')) { _ok_28 = false; }
+      if (_ok_28) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_TIMESTAMP');
+      let _ok_29 = true;
+    if (!this.consume('KW_TIMESTAMP')) { _ok_29 = false; }
+      if (_ok_29) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_TINYINT');
+      let _ok_30 = true;
+    if (!this.consume('KW_TINYINT')) { _ok_30 = false; }
+      if (_ok_30) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_UNSIGNED');
+      let _ok_31 = true;
+    if (!this.consume('KW_UNSIGNED')) { _ok_31 = false; }
+      if (_ok_31) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_VARBINARY');
+      let _ok_32 = true;
+    if (!this.consume('KW_VARBINARY')) { _ok_32 = false; }
+      if (_ok_32) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_VARCHAR');
+      let _ok_33 = true;
+    if (!this.consume('KW_VARCHAR')) { _ok_33 = false; }
+      if (_ok_33) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_VARYING');
+      let _ok_34 = true;
+    if (!this.consume('KW_VARYING')) { _ok_34 = false; }
+      if (_ok_34) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TypeNameWord', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TypeNameWord', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTypeParameters() {
     const __memoStart = this.position;
     const __memoKey = 'TypeParameters@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -2724,62 +2906,65 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TypeParameters', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('TOKEN__28_');
-    this.parseSignedNumber();
+    const __ok = this._parseTypeParametersBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TypeParameters', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TypeParameters', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTypeParametersBody() {
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseSignedNumber()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseSignedNumber();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseSignedNumber()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('TOKEN__29_');
+    if (!this.consume('TOKEN__29_')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TypeParameters', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TypeParameters', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseColumnConstraint() {
     const __memoStart = this.position;
     const __memoKey = 'ColumnConstraint@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -2788,22 +2973,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ColumnConstraint', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseColumnConstraintBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ColumnConstraint', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ColumnConstraint', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseColumnConstraintBody() {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_CONSTRAINT');
-    this.parseConstraintName();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_CONSTRAINT')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseConstraintName()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -2814,22 +3027,26 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_PRIMARY');
-    this.consume('KW_KEY');
+        let _ok_2 = true;
+    if (!this.consume('KW_PRIMARY')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.consume('KW_KEY')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_3 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ASC');
+        let _ok_4 = true;
+    if (!this.consume('KW_ASC')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2837,34 +3054,39 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DESC');
+        let _ok_5 = true;
+    if (!this.consume('KW_DESC')) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_3 = false; }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_2) {
     // Optional: try parsing ConflictClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseConflictClause();
-      } catch(e) {
+      if (!this.parseConflictClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+      if (_ok_2) {
     if (this.match('KW_AUTOINCREMENT')) { /* optional token matched */ }
+      }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2872,22 +3094,25 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_NOT');
-    this.consume('KW_NULL');
+        let _ok_6 = true;
+    if (!this.consume('KW_NOT')) { _ok_6 = false; }
+      if (_ok_6) {
+    if (!this.consume('KW_NULL')) { _ok_6 = false; }
+      }
+      if (_ok_6) {
     // Optional: try parsing ConflictClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseConflictClause();
-      } catch(e) {
+      if (!this.parseConflictClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2895,21 +3120,22 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_UNIQUE');
+        let _ok_7 = true;
+    if (!this.consume('KW_UNIQUE')) { _ok_7 = false; }
+      if (_ok_7) {
     // Optional: try parsing ConflictClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseConflictClause();
-      } catch(e) {
+      if (!this.parseConflictClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2917,13 +3143,20 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_CHECK');
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('TOKEN__29_');
+        let _ok_8 = true;
+    if (!this.consume('KW_CHECK')) { _ok_8 = false; }
+      if (_ok_8) {
+    if (!this.consume('TOKEN__28_')) { _ok_8 = false; }
+      }
+      if (_ok_8) {
+    if (!this.parseExpr()) { _ok_8 = false; }
+      }
+      if (_ok_8) {
+    if (!this.consume('TOKEN__29_')) { _ok_8 = false; }
+      }
+        if (_ok_8) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2931,18 +3164,20 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DEFAULT');
+        let _ok_9 = true;
+    if (!this.consume('KW_DEFAULT')) { _ok_9 = false; }
+      if (_ok_9) {
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSignedNumber();
+        let _ok_10 = true;
+    if (!this.parseSignedNumber()) { _ok_10 = false; }
+        if (_ok_10) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2950,10 +3185,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseLiteralValue();
+        let _ok_11 = true;
+    if (!this.parseLiteralValue()) { _ok_11 = false; }
+        if (_ok_11) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2961,20 +3197,27 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('TOKEN__29_');
+        let _ok_12 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_12 = false; }
+      if (_ok_12) {
+    if (!this.parseExpr()) { _ok_12 = false; }
+      }
+      if (_ok_12) {
+    if (!this.consume('TOKEN__29_')) { _ok_12 = false; }
+      }
+        if (_ok_12) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_9 = false; }
     }
+      }
+        if (_ok_9) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2982,11 +3225,14 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_COLLATE');
-    this.parseCollationName();
+        let _ok_13 = true;
+    if (!this.consume('KW_COLLATE')) { _ok_13 = false; }
+      if (_ok_13) {
+    if (!this.parseCollationName()) { _ok_13 = false; }
+      }
+        if (_ok_13) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -2994,10 +3240,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseForeignKeyClause();
+        let _ok_14 = true;
+    if (!this.parseForeignKeyClause()) { _ok_14 = false; }
+        if (_ok_14) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3005,49 +3252,25 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseGeneratedColumnConstraint();
+        let _ok_15 = true;
+    if (!this.parseGeneratedColumnConstraint()) { _ok_15 = false; }
+        if (_ok_15) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ColumnConstraint', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ColumnConstraint', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseGeneratedColumnConstraint() {
     const __memoStart = this.position;
     const __memoKey = 'GeneratedColumnConstraint@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3056,38 +3279,76 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('GeneratedColumnConstraint', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseGeneratedColumnConstraintBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('GeneratedColumnConstraint', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('GeneratedColumnConstraint', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseGeneratedColumnConstraintBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_GENERATED');
+      let _ok_1 = true;
+    if (!this.consume('KW_GENERATED')) { _ok_1 = false; }
+      if (_ok_1) {
     if (this.match('KW_ALWAYS')) { /* optional token matched */ }
-    this.consume('KW_AS');
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_1) {
+    if (!this.consume('KW_AS')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__28_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__29_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_2 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_STORED');
+        let _ok_3 = true;
+    if (!this.consume('KW_STORED')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3095,46 +3356,57 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_VIRTUAL');
+        let _ok_4 = true;
+    if (!this.consume('KW_VIRTUAL')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_2 = false; }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_AS');
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('TOKEN__29_');
+      let _ok_5 = true;
+    if (!this.consume('KW_AS')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.consume('TOKEN__28_')) { _ok_5 = false; }
+      }
+      if (_ok_5) {
+    if (!this.parseExpr()) { _ok_5 = false; }
+      }
+      if (_ok_5) {
+    if (!this.consume('TOKEN__29_')) { _ok_5 = false; }
+      }
+      if (_ok_5) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_6 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_STORED');
+        let _ok_7 = true;
+    if (!this.consume('KW_STORED')) { _ok_7 = false; }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3142,62 +3414,40 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_VIRTUAL');
+        let _ok_8 = true;
+    if (!this.consume('KW_VIRTUAL')) { _ok_8 = false; }
+        if (_ok_8) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_6 = false; }
+      if (!_ok_6) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('GeneratedColumnConstraint', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('GeneratedColumnConstraint', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTableConstraint() {
     const __memoStart = this.position;
     const __memoKey = 'TableConstraint@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3206,22 +3456,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableConstraint', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseTableConstraintBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableConstraint', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableConstraint', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableConstraintBody() {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_CONSTRAINT');
-    this.parseConstraintName();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_CONSTRAINT')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseConstraintName()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -3232,18 +3510,21 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
+        let _ok_2 = true;
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_PRIMARY');
-    this.consume('KW_KEY');
+        let _ok_3 = true;
+    if (!this.consume('KW_PRIMARY')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.consume('KW_KEY')) { _ok_3 = false; }
+      }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3251,46 +3532,58 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_UNIQUE');
+        let _ok_4 = true;
+    if (!this.consume('KW_UNIQUE')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_2 = false; }
     }
-    this.consume('TOKEN__28_');
-    this.parseIndexedColumn();
+      if (_ok_2) {
+    if (!this.consume('TOKEN__28_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseIndexedColumn()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseIndexedColumn();
-      } catch (e) {
+      let _ok_5 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.parseIndexedColumn()) { _ok_5 = false; }
+      }
+      if (!_ok_5) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__29_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
     // Optional: try parsing ConflictClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseConflictClause();
-      } catch(e) {
+      if (!this.parseConflictClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3298,13 +3591,20 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_CHECK');
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('TOKEN__29_');
+        let _ok_6 = true;
+    if (!this.consume('KW_CHECK')) { _ok_6 = false; }
+      if (_ok_6) {
+    if (!this.consume('TOKEN__28_')) { _ok_6 = false; }
+      }
+      if (_ok_6) {
+    if (!this.parseExpr()) { _ok_6 = false; }
+      }
+      if (_ok_6) {
+    if (!this.consume('TOKEN__29_')) { _ok_6 = false; }
+      }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3312,68 +3612,58 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_FOREIGN');
-    this.consume('KW_KEY');
-    this.consume('TOKEN__28_');
-    this.parseColumnName();
+        let _ok_7 = true;
+    if (!this.consume('KW_FOREIGN')) { _ok_7 = false; }
+      if (_ok_7) {
+    if (!this.consume('KW_KEY')) { _ok_7 = false; }
+      }
+      if (_ok_7) {
+    if (!this.consume('TOKEN__28_')) { _ok_7 = false; }
+      }
+      if (_ok_7) {
+    if (!this.parseColumnName()) { _ok_7 = false; }
+      }
+      if (_ok_7) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_8 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_8 = false; }
+      if (_ok_8) {
+    if (!this.parseColumnName()) { _ok_8 = false; }
+      }
+      if (!_ok_8) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
-    this.parseForeignKeyClause();
+      }
+      if (_ok_7) {
+    if (!this.consume('TOKEN__29_')) { _ok_7 = false; }
+      }
+      if (_ok_7) {
+    if (!this.parseForeignKeyClause()) { _ok_7 = false; }
+      }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableConstraint', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableConstraint', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTableOptions() {
     const __memoStart = this.position;
     const __memoKey = 'TableOptions@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3382,23 +3672,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableOptions', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseTableOption();
+    const __ok = this._parseTableOptionsBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableOptions', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableOptions', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableOptionsBody() {
+    if (!this.parseTableOption()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseTableOption();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseTableOption()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -3406,38 +3724,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableOptions', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableOptions', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTableOption() {
     const __memoStart = this.position;
     const __memoKey = 'TableOption@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3446,73 +3739,78 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableOption', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseTableOptionBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableOption', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableOption', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableOptionBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_WITHOUT');
-    this.consume('KW_ROWID');
+      let _ok_1 = true;
+    if (!this.consume('KW_WITHOUT')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('KW_ROWID')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_STRICT');
+      let _ok_2 = true;
+    if (!this.consume('KW_STRICT')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableOption', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableOption', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseConflictClause() {
     const __memoStart = this.position;
     const __memoKey = 'ConflictClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3521,50 +3819,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ConflictClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_ON');
-    this.consume('KW_CONFLICT');
-    this.parseConflictAction();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseConflictClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ConflictClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ConflictClause', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ConflictClause', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ConflictClause', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseConflictClauseBody() {
+    if (!this.consume('KW_ON')) { return false; }
+    if (!this.consume('KW_CONFLICT')) { return false; }
+    if (!this.parseConflictAction()) { return false; }
+
+    return true;
   }
   parseConflictAction() {
     const __memoStart = this.position;
     const __memoKey = 'ConflictAction@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3573,102 +3872,108 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ConflictAction', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseConflictActionBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ConflictAction', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ConflictAction', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseConflictActionBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_ROLLBACK');
+      let _ok_1 = true;
+    if (!this.consume('KW_ROLLBACK')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_ABORT');
+      let _ok_2 = true;
+    if (!this.consume('KW_ABORT')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_FAIL');
+      let _ok_3 = true;
+    if (!this.consume('KW_FAIL')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_IGNORE');
+      let _ok_4 = true;
+    if (!this.consume('KW_IGNORE')) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_REPLACE');
+      let _ok_5 = true;
+    if (!this.consume('KW_REPLACE')) { _ok_5 = false; }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ConflictAction', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ConflictAction', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseForeignKeyClause() {
     const __memoStart = this.position;
     const __memoKey = 'ForeignKeyClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3677,39 +3982,73 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ForeignKeyClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_REFERENCES');
-    this.parseForeignTable();
+    const __ok = this._parseForeignKeyClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ForeignKeyClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ForeignKeyClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseForeignKeyClauseBody() {
+    if (!this.consume('KW_REFERENCES')) { return false; }
+    if (!this.parseForeignTable()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseColumnName();
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseColumnName()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseColumnName()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
-      } catch (e) {
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__29_')) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -3717,22 +4056,18 @@ class Parser {
     while (true) {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseForeignKeyAction();
-        if (this.position === savePos) break;
-      } catch(e) {
+      if (!this.parseForeignKeyAction()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
         break;
       }
+      if (this.position === savePos) break;
     }
     // Optional: try parsing ForeignKeyMatch
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseForeignKeyMatch();
-      } catch(e) {
+      if (!this.parseForeignKeyMatch()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -3741,46 +4076,19 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseForeignKeyDeferrable();
-      } catch(e) {
+      if (!this.parseForeignKeyDeferrable()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ForeignKeyClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ForeignKeyClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseForeignKeyAction() {
     const __memoStart = this.position;
     const __memoKey = 'ForeignKeyAction@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3789,25 +4097,52 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ForeignKeyAction', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_ON');
+    const __ok = this._parseForeignKeyActionBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ForeignKeyAction', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ForeignKeyAction', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseForeignKeyActionBody() {
+    if (!this.consume('KW_ON')) { return false; }
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DELETE');
+        let _ok_1 = true;
+    if (!this.consume('KW_DELETE')) { _ok_1 = false; }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3815,15 +4150,16 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_UPDATE');
+        let _ok_2 = true;
+    if (!this.consume('KW_UPDATE')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
     // Group
     {
@@ -3831,11 +4167,14 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_SET');
-    this.consume('KW_NULL');
+        let _ok_3 = true;
+    if (!this.consume('KW_SET')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.consume('KW_NULL')) { _ok_3 = false; }
+      }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3843,11 +4182,14 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_SET');
-    this.consume('KW_DEFAULT');
+        let _ok_4 = true;
+    if (!this.consume('KW_SET')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.consume('KW_DEFAULT')) { _ok_4 = false; }
+      }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3855,10 +4197,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_CASCADE');
+        let _ok_5 = true;
+    if (!this.consume('KW_CASCADE')) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3866,10 +4209,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_RESTRICT');
+        let _ok_6 = true;
+    if (!this.consume('KW_RESTRICT')) { _ok_6 = false; }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -3877,50 +4221,28 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_NO');
-    this.consume('KW_ACTION');
+        let _ok_7 = true;
+    if (!this.consume('KW_NO')) { _ok_7 = false; }
+      if (_ok_7) {
+    if (!this.consume('KW_ACTION')) { _ok_7 = false; }
+      }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ForeignKeyAction', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ForeignKeyAction', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseForeignKeyMatch() {
     const __memoStart = this.position;
     const __memoKey = 'ForeignKeyMatch@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3929,49 +4251,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ForeignKeyMatch', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_MATCH');
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseForeignKeyMatchBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ForeignKeyMatch', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ForeignKeyMatch', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ForeignKeyMatch', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ForeignKeyMatch', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseForeignKeyMatchBody() {
+    if (!this.consume('KW_MATCH')) { return false; }
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseForeignKeyDeferrable() {
     const __memoStart = this.position;
     const __memoKey = 'ForeignKeyDeferrable@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -3980,32 +4303,60 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ForeignKeyDeferrable', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseForeignKeyDeferrableBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ForeignKeyDeferrable', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ForeignKeyDeferrable', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseForeignKeyDeferrableBody() {
     if (this.match('KW_NOT')) { /* optional token matched */ }
-    this.consume('KW_DEFERRABLE');
+    if (!this.consume('KW_DEFERRABLE')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_INITIALLY');
+      let _ok_1 = true;
+    if (!this.consume('KW_INITIALLY')) { _ok_1 = false; }
+      if (_ok_1) {
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DEFERRED');
+        let _ok_2 = true;
+    if (!this.consume('KW_DEFERRED')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -4013,54 +4364,31 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_IMMEDIATE');
+        let _ok_3 = true;
+    if (!this.consume('KW_IMMEDIATE')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_1 = false; }
     }
-      } catch (e) {
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ForeignKeyDeferrable', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ForeignKeyDeferrable', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCreateViewStmt() {
     const __memoStart = this.position;
     const __memoKey = 'CreateViewStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -4069,28 +4397,55 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CreateViewStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CREATE');
+    const __ok = this._parseCreateViewStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CreateViewStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CreateViewStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCreateViewStmtBody() {
+    if (!this.consume('KW_CREATE')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_TEMP');
+        let _ok_2 = true;
+    if (!this.consume('KW_TEMP')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -4098,28 +4453,27 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_TEMPORARY');
+        let _ok_3 = true;
+    if (!this.consume('KW_TEMPORARY')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_VIEW');
+    if (!this.consume('KW_VIEW')) { return false; }
     // Optional: try parsing IfNotExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfNotExists();
-      } catch(e) {
+      if (!this.parseIfNotExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -4128,76 +4482,57 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseViewName();
+    if (!this.parseViewName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseColumnName();
+      let _ok_4 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.parseColumnName()) { _ok_4 = false; }
+      }
+      if (_ok_4) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_5 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.parseColumnName()) { _ok_5 = false; }
+      }
+      if (!_ok_5) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
-      } catch (e) {
+      }
+      if (_ok_4) {
+    if (!this.consume('TOKEN__29_')) { _ok_4 = false; }
+      }
+      if (!_ok_4) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_AS');
-    this.parseSelectStmt();
+    if (!this.consume('KW_AS')) { return false; }
+    if (!this.parseSelectStmt()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CreateViewStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CreateViewStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCreateVirtualTableStmt() {
     const __memoStart = this.position;
     const __memoKey = 'CreateVirtualTableStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -4206,24 +4541,48 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CreateVirtualTableStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CREATE');
-    this.consume('KW_VIRTUAL');
-    this.consume('KW_TABLE');
+    const __ok = this._parseCreateVirtualTableStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CreateVirtualTableStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CreateVirtualTableStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCreateVirtualTableStmtBody() {
+    if (!this.consume('KW_CREATE')) { return false; }
+    if (!this.consume('KW_VIRTUAL')) { return false; }
+    if (!this.consume('KW_TABLE')) { return false; }
     // Optional: try parsing IfNotExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfNotExists();
-      } catch(e) {
+      if (!this.parseIfNotExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -4232,76 +4591,57 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
-    this.consume('KW_USING');
-    this.parseModuleName();
+    if (!this.parseTableName()) { return false; }
+    if (!this.consume('KW_USING')) { return false; }
+    if (!this.parseModuleName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseModuleArgument();
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseModuleArgument()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseModuleArgument();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseModuleArgument()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
-      } catch (e) {
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__29_')) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CreateVirtualTableStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CreateVirtualTableStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseModuleArgument() {
     const __memoStart = this.position;
     const __memoKey = 'ModuleArgument@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -4310,64 +4650,65 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ModuleArgument', this.position);
     }
-    let __ok = false;
-    try {
-    let count = 0;
-    while (true) {
-      const savePos = this.position;
-      const saveMark = this.markEventState();
-      try {
-        this.parseModuleArgToken();
+    const __ok = this._parseModuleArgumentBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ModuleArgument', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ModuleArgument', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseModuleArgumentBody() {
+    {
+      let count = 0;
+      while (true) {
+        const savePos = this.position;
+        const saveMark = this.markEventState();
+        if (!this.parseModuleArgToken()) {
+          this.position = savePos;
+          this.restoreEventState(saveMark);
+          break;
+        }
         if (this.position === savePos) break;
         count++;
-      } catch(e) {
-        this.position = savePos;
-        this.restoreEventState(saveMark);
-        break;
       }
-    }
-    if (count === 0) {
-      throw __BACKTRACK_ERROR;
+      if (count === 0) {
+        return false;
+      }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ModuleArgument', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ModuleArgument', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseModuleArgToken() {
     const __memoStart = this.position;
     const __memoKey = 'ModuleArgToken@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -4376,262 +4717,284 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ModuleArgToken', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseModuleArgTokenBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ModuleArgToken', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ModuleArgToken', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseModuleArgTokenBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseName();
+      let _ok_1 = true;
+    if (!this.parseName()) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('NumericLiteral');
+      let _ok_2 = true;
+    if (!this.consume('NumericLiteral')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('StringLiteral');
+      let _ok_3 = true;
+    if (!this.consume('StringLiteral')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('BlobLiteral');
+      let _ok_4 = true;
+    if (!this.consume('BlobLiteral')) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2E_');
+      let _ok_5 = true;
+    if (!this.consume('TOKEN__2E_')) { _ok_5 = false; }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2B_');
+      let _ok_6 = true;
+    if (!this.consume('TOKEN__2B_')) { _ok_6 = false; }
+      if (_ok_6) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2D_');
+      let _ok_7 = true;
+    if (!this.consume('TOKEN__2D_')) { _ok_7 = false; }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2A_');
+      let _ok_8 = true;
+    if (!this.consume('TOKEN__2A_')) { _ok_8 = false; }
+      if (_ok_8) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2F_');
+      let _ok_9 = true;
+    if (!this.consume('TOKEN__2F_')) { _ok_9 = false; }
+      if (_ok_9) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__25_');
+      let _ok_10 = true;
+    if (!this.consume('TOKEN__25_')) { _ok_10 = false; }
+      if (_ok_10) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3D_');
+      let _ok_11 = true;
+    if (!this.consume('TOKEN__3D_')) { _ok_11 = false; }
+      if (_ok_11) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3C_');
+      let _ok_12 = true;
+    if (!this.consume('TOKEN__3C_')) { _ok_12 = false; }
+      if (_ok_12) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3E_');
+      let _ok_13 = true;
+    if (!this.consume('TOKEN__3E_')) { _ok_13 = false; }
+      if (_ok_13) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3C__3D_');
+      let _ok_14 = true;
+    if (!this.consume('TOKEN__3C__3D_')) { _ok_14 = false; }
+      if (_ok_14) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3E__3D_');
+      let _ok_15 = true;
+    if (!this.consume('TOKEN__3E__3D_')) { _ok_15 = false; }
+      if (_ok_15) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3C__3E_');
+      let _ok_16 = true;
+    if (!this.consume('TOKEN__3C__3E_')) { _ok_16 = false; }
+      if (_ok_16) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__21__3D_');
+      let _ok_17 = true;
+    if (!this.consume('TOKEN__21__3D_')) { _ok_17 = false; }
+      if (_ok_17) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__7C__7C_');
+      let _ok_18 = true;
+    if (!this.consume('TOKEN__7C__7C_')) { _ok_18 = false; }
+      if (_ok_18) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3A_');
+      let _ok_19 = true;
+    if (!this.consume('TOKEN__3A_')) { _ok_19 = false; }
+      if (_ok_19) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__40_');
+      let _ok_20 = true;
+    if (!this.consume('TOKEN__40_')) { _ok_20 = false; }
+      if (_ok_20) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__24_');
+      let _ok_21 = true;
+    if (!this.consume('TOKEN__24_')) { _ok_21 = false; }
+      if (_ok_21) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ModuleArgToken', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ModuleArgToken', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCreateTriggerStmt() {
     const __memoStart = this.position;
     const __memoKey = 'CreateTriggerStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -4640,28 +5003,55 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CreateTriggerStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CREATE');
+    const __ok = this._parseCreateTriggerStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CreateTriggerStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CreateTriggerStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCreateTriggerStmtBody() {
+    if (!this.consume('KW_CREATE')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_TEMP');
+        let _ok_2 = true;
+    if (!this.consume('KW_TEMP')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -4669,28 +5059,27 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_TEMPORARY');
+        let _ok_3 = true;
+    if (!this.consume('KW_TEMPORARY')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_TRIGGER');
+    if (!this.consume('KW_TRIGGER')) { return false; }
     // Optional: try parsing IfNotExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfNotExists();
-      } catch(e) {
+      if (!this.parseIfNotExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -4699,27 +5088,26 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTriggerName();
+    if (!this.parseTriggerName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_4 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_BEFORE');
+        let _ok_5 = true;
+    if (!this.consume('KW_BEFORE')) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -4727,10 +5115,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_AFTER');
+        let _ok_6 = true;
+    if (!this.consume('KW_AFTER')) { _ok_6 = false; }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -4738,17 +5127,20 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_INSTEAD');
-    this.consume('KW_OF');
+        let _ok_7 = true;
+    if (!this.consume('KW_INSTEAD')) { _ok_7 = false; }
+      if (_ok_7) {
+    if (!this.consume('KW_OF')) { _ok_7 = false; }
+      }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_4 = false; }
+      if (!_ok_4) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -4759,10 +5151,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DELETE');
+        let _ok_8 = true;
+    if (!this.consume('KW_DELETE')) { _ok_8 = false; }
+        if (_ok_8) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -4770,10 +5163,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_INSERT');
+        let _ok_9 = true;
+    if (!this.consume('KW_INSERT')) { _ok_9 = false; }
+        if (_ok_9) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -4781,53 +5175,66 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_UPDATE');
+        let _ok_10 = true;
+    if (!this.consume('KW_UPDATE')) { _ok_10 = false; }
+      if (_ok_10) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_OF');
-    this.parseColumnName();
+      let _ok_11 = true;
+    if (!this.consume('KW_OF')) { _ok_11 = false; }
+      if (_ok_11) {
+    if (!this.parseColumnName()) { _ok_11 = false; }
+      }
+      if (_ok_11) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_12 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_12 = false; }
+      if (_ok_12) {
+    if (!this.parseColumnName()) { _ok_12 = false; }
+      }
+      if (!_ok_12) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-      } catch (e) {
+      }
+      if (!_ok_11) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+        if (_ok_10) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
-    this.consume('KW_ON');
-    this.parseTableName();
+    if (!this.consume('KW_ON')) { return false; }
+    if (!this.parseTableName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_FOR');
-    this.consume('KW_EACH');
-    this.consume('KW_ROW');
-      } catch (e) {
+      let _ok_13 = true;
+    if (!this.consume('KW_FOR')) { _ok_13 = false; }
+      if (_ok_13) {
+    if (!this.consume('KW_EACH')) { _ok_13 = false; }
+      }
+      if (_ok_13) {
+    if (!this.consume('KW_ROW')) { _ok_13 = false; }
+      }
+      if (!_ok_13) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -4836,24 +5243,28 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_WHEN');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_14 = true;
+    if (!this.consume('KW_WHEN')) { _ok_14 = false; }
+      if (_ok_14) {
+    if (!this.parseExpr()) { _ok_14 = false; }
+      }
+      if (!_ok_14) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_BEGIN');
-    this.parseTriggerStep();
+    if (!this.consume('KW_BEGIN')) { return false; }
+    if (!this.parseTriggerStep()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3B_');
-    this.parseTriggerStep();
-      } catch (e) {
+      let _ok_15 = true;
+    if (!this.consume('TOKEN__3B_')) { _ok_15 = false; }
+      if (_ok_15) {
+    if (!this.parseTriggerStep()) { _ok_15 = false; }
+      }
+      if (!_ok_15) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -4861,40 +5272,15 @@ class Parser {
       if (this.position === _loopStart) break;
     }
     if (this.match('TOKEN__3B_')) { /* optional matched */ }
-    this.consume('KW_END');
+    if (!this.consume('KW_END')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CreateTriggerStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CreateTriggerStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTriggerStep() {
     const __memoStart = this.position;
     const __memoKey = 'TriggerStep@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -4903,92 +5289,97 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TriggerStep', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseTriggerStepBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TriggerStep', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TriggerStep', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTriggerStepBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseUpdateStmt();
+      let _ok_1 = true;
+    if (!this.parseUpdateStmt()) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseInsertStmt();
+      let _ok_2 = true;
+    if (!this.parseInsertStmt()) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseDeleteStmt();
+      let _ok_3 = true;
+    if (!this.parseDeleteStmt()) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseSelectStmt();
+      let _ok_4 = true;
+    if (!this.parseSelectStmt()) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TriggerStep', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TriggerStep', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseDropIndexStmt() {
     const __memoStart = this.position;
     const __memoKey = 'DropIndexStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -4997,23 +5388,47 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('DropIndexStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_DROP');
-    this.consume('KW_INDEX');
+    const __ok = this._parseDropIndexStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('DropIndexStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('DropIndexStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseDropIndexStmtBody() {
+    if (!this.consume('KW_DROP')) { return false; }
+    if (!this.consume('KW_INDEX')) { return false; }
     // Optional: try parsing IfExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfExists();
-      } catch(e) {
+      if (!this.parseIfExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -5022,47 +5437,20 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseIndexName();
+    if (!this.parseIndexName()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('DropIndexStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('DropIndexStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseDropTableStmt() {
     const __memoStart = this.position;
     const __memoKey = 'DropTableStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5071,23 +5459,47 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('DropTableStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_DROP');
-    this.consume('KW_TABLE');
+    const __ok = this._parseDropTableStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('DropTableStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('DropTableStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseDropTableStmtBody() {
+    if (!this.consume('KW_DROP')) { return false; }
+    if (!this.consume('KW_TABLE')) { return false; }
     // Optional: try parsing IfExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfExists();
-      } catch(e) {
+      if (!this.parseIfExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -5096,47 +5508,20 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
+    if (!this.parseTableName()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('DropTableStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('DropTableStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseDropTriggerStmt() {
     const __memoStart = this.position;
     const __memoKey = 'DropTriggerStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5145,23 +5530,47 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('DropTriggerStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_DROP');
-    this.consume('KW_TRIGGER');
+    const __ok = this._parseDropTriggerStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('DropTriggerStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('DropTriggerStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseDropTriggerStmtBody() {
+    if (!this.consume('KW_DROP')) { return false; }
+    if (!this.consume('KW_TRIGGER')) { return false; }
     // Optional: try parsing IfExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfExists();
-      } catch(e) {
+      if (!this.parseIfExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -5170,47 +5579,20 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTriggerName();
+    if (!this.parseTriggerName()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('DropTriggerStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('DropTriggerStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseDropViewStmt() {
     const __memoStart = this.position;
     const __memoKey = 'DropViewStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5219,23 +5601,47 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('DropViewStmt', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_DROP');
-    this.consume('KW_VIEW');
+    const __ok = this._parseDropViewStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('DropViewStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('DropViewStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseDropViewStmtBody() {
+    if (!this.consume('KW_DROP')) { return false; }
+    if (!this.consume('KW_VIEW')) { return false; }
     // Optional: try parsing IfExists
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseIfExists();
-      } catch(e) {
+      if (!this.parseIfExists()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -5244,47 +5650,20 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseViewName();
+    if (!this.parseViewName()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('DropViewStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('DropViewStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseInsertStmt() {
     const __memoStart = this.position;
     const __memoKey = 'InsertStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5293,21 +5672,45 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('InsertStmt', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseInsertStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('InsertStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('InsertStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseInsertStmtBody() {
     // Optional: try parsing WithClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseWithClause();
-      } catch(e) {
+      if (!this.parseWithClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -5318,21 +5721,22 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_INSERT');
+        let _ok_1 = true;
+    if (!this.consume('KW_INSERT')) { _ok_1 = false; }
+      if (_ok_1) {
     // Optional: try parsing ConflictModifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseConflictModifier();
-      } catch(e) {
+      if (!this.parseConflictModifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -5340,37 +5744,38 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_REPLACE');
+        let _ok_2 = true;
+    if (!this.consume('KW_REPLACE')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
-    this.consume('KW_INTO');
+    if (!this.consume('KW_INTO')) { return false; }
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
+    if (!this.parseTableName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_AS');
-    this.parseTableAlias();
-      } catch (e) {
+      let _ok_3 = true;
+    if (!this.consume('KW_AS')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parseTableAlias()) { _ok_3 = false; }
+      }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -5379,25 +5784,33 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseColumnName();
+      let _ok_4 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.parseColumnName()) { _ok_4 = false; }
+      }
+      if (_ok_4) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_5 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.parseColumnName()) { _ok_5 = false; }
+      }
+      if (!_ok_5) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
-      } catch (e) {
+      }
+      if (_ok_4) {
+    if (!this.consume('TOKEN__29_')) { _ok_4 = false; }
+      }
+      if (!_ok_4) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -5408,10 +5821,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseDefaultValues();
+        let _ok_6 = true;
+    if (!this.parseDefaultValues()) { _ok_6 = false; }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -5419,10 +5833,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseValuesClause();
+        let _ok_7 = true;
+    if (!this.parseValuesClause()) { _ok_7 = false; }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -5430,72 +5845,44 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSelectStmt();
+        let _ok_8 = true;
+    if (!this.parseSelectStmt()) { _ok_8 = false; }
+        if (_ok_8) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
     while (true) {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseUpsertClause();
-        if (this.position === savePos) break;
-      } catch(e) {
+      if (!this.parseUpsertClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
         break;
       }
+      if (this.position === savePos) break;
     }
     // Optional: try parsing ReturningClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseReturningClause();
-      } catch(e) {
+      if (!this.parseReturningClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('InsertStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('InsertStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseConflictModifier() {
     const __memoStart = this.position;
     const __memoKey = 'ConflictModifier@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5504,49 +5891,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ConflictModifier', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_OR');
-    this.parseConflictAction();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseConflictModifierBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ConflictModifier', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ConflictModifier', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ConflictModifier', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ConflictModifier', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseConflictModifierBody() {
+    if (!this.consume('KW_OR')) { return false; }
+    if (!this.parseConflictAction()) { return false; }
+
+    return true;
   }
   parseDefaultValues() {
     const __memoStart = this.position;
     const __memoKey = 'DefaultValues@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5555,49 +5943,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('DefaultValues', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_DEFAULT');
-    this.consume('KW_VALUES');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseDefaultValuesBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('DefaultValues', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('DefaultValues', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('DefaultValues', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('DefaultValues', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseDefaultValuesBody() {
+    if (!this.consume('KW_DEFAULT')) { return false; }
+    if (!this.consume('KW_VALUES')) { return false; }
+
+    return true;
   }
   parseValuesClause() {
     const __memoStart = this.position;
     const __memoKey = 'ValuesClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5606,24 +5995,52 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ValuesClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_VALUES');
-    this.parseParenthesizedExprList();
+    const __ok = this._parseValuesClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ValuesClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ValuesClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseValuesClauseBody() {
+    if (!this.consume('KW_VALUES')) { return false; }
+    if (!this.parseParenthesizedExprList()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseParenthesizedExprList();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseParenthesizedExprList()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -5631,38 +6048,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ValuesClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ValuesClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseParenthesizedExprList() {
     const __memoStart = this.position;
     const __memoKey = 'ParenthesizedExprList@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5671,64 +6063,67 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ParenthesizedExprList', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('TOKEN__28_');
-    this.parseExpr();
+    const __ok = this._parseParenthesizedExprListBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ParenthesizedExprList', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ParenthesizedExprList', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseParenthesizedExprListBody() {
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
+    if (!this.consume('TOKEN__29_')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ParenthesizedExprList', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ParenthesizedExprList', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseUpsertClause() {
     const __memoStart = this.position;
     const __memoKey = 'UpsertClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5737,66 +6132,105 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('UpsertClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_ON');
-    this.consume('KW_CONFLICT');
+    const __ok = this._parseUpsertClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('UpsertClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('UpsertClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseUpsertClauseBody() {
+    if (!this.consume('KW_ON')) { return false; }
+    if (!this.consume('KW_CONFLICT')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseIndexedColumn();
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseIndexedColumn()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseIndexedColumn();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseIndexedColumn()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__29_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_WHERE');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_3 = true;
+    if (!this.consume('KW_WHERE')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parseExpr()) { _ok_3 = false; }
+      }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-      } catch (e) {
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_DO');
+    if (!this.consume('KW_DO')) { return false; }
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_NOTHING');
+        let _ok_4 = true;
+    if (!this.consume('KW_NOTHING')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -5804,77 +6238,65 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_UPDATE');
-    this.consume('KW_SET');
-    this.parseUpdateAssignment();
+        let _ok_5 = true;
+    if (!this.consume('KW_UPDATE')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.consume('KW_SET')) { _ok_5 = false; }
+      }
+      if (_ok_5) {
+    if (!this.parseUpdateAssignment()) { _ok_5 = false; }
+      }
+      if (_ok_5) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseUpdateAssignment();
-      } catch (e) {
+      let _ok_6 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_6 = false; }
+      if (_ok_6) {
+    if (!this.parseUpdateAssignment()) { _ok_6 = false; }
+      }
+      if (!_ok_6) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
+      }
+      if (_ok_5) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_WHERE');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_7 = true;
+    if (!this.consume('KW_WHERE')) { _ok_7 = false; }
+      if (_ok_7) {
+    if (!this.parseExpr()) { _ok_7 = false; }
+      }
+      if (!_ok_7) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('UpsertClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('UpsertClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseUpdateStmt() {
     const __memoStart = this.position;
     const __memoKey = 'UpdateStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -5883,48 +6305,72 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('UpdateStmt', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseUpdateStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('UpdateStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('UpdateStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseUpdateStmtBody() {
     // Optional: try parsing WithClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseWithClause();
-      } catch(e) {
+      if (!this.parseWithClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('KW_UPDATE');
+    if (!this.consume('KW_UPDATE')) { return false; }
     // Optional: try parsing ConflictModifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseConflictModifier();
-      } catch(e) {
+      if (!this.parseConflictModifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseQualifiedTableName();
-    this.consume('KW_SET');
-    this.parseUpdateAssignment();
+    if (!this.parseQualifiedTableName()) { return false; }
+    if (!this.consume('KW_SET')) { return false; }
+    if (!this.parseUpdateAssignment()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseUpdateAssignment();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseUpdateAssignment()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -5935,9 +6381,7 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseUpdateFromClause();
-      } catch(e) {
+      if (!this.parseUpdateFromClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -5946,10 +6390,12 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_WHERE');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('KW_WHERE')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -5958,9 +6404,7 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseReturningClause();
-      } catch(e) {
+      if (!this.parseReturningClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -5969,46 +6413,19 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseUpdateDeleteLimitClause();
-      } catch(e) {
+      if (!this.parseUpdateDeleteLimitClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('UpdateStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('UpdateStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseUpdateAssignment() {
     const __memoStart = this.position;
     const __memoKey = 'UpdateAssignment@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6017,92 +6434,111 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('UpdateAssignment', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseUpdateAssignmentBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('UpdateAssignment', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('UpdateAssignment', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseUpdateAssignmentBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseColumnName();
-    this.consume('TOKEN__3D_');
-    this.parseExpr();
+      let _ok_1 = true;
+    if (!this.parseColumnName()) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__3D_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseColumnName();
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseColumnName()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_3 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parseColumnName()) { _ok_3 = false; }
+      }
+      if (!_ok_3) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
-    this.consume('TOKEN__3D_');
-    this.parseExpr();
+      }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__29_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__3D_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('UpdateAssignment', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('UpdateAssignment', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseUpdateFromClause() {
     const __memoStart = this.position;
     const __memoKey = 'UpdateFromClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6111,24 +6547,52 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('UpdateFromClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_FROM');
-    this.parseTableOrSubquery();
+    const __ok = this._parseUpdateFromClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('UpdateFromClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('UpdateFromClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseUpdateFromClauseBody() {
+    if (!this.consume('KW_FROM')) { return false; }
+    if (!this.parseTableOrSubquery()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseTableOrSubquery();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseTableOrSubquery()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -6136,38 +6600,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('UpdateFromClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('UpdateFromClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseDeleteStmt() {
     const __memoStart = this.position;
     const __memoKey = 'DeleteStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6176,36 +6615,62 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('DeleteStmt', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseDeleteStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('DeleteStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('DeleteStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseDeleteStmtBody() {
     // Optional: try parsing WithClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseWithClause();
-      } catch(e) {
+      if (!this.parseWithClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('KW_DELETE');
-    this.consume('KW_FROM');
-    this.parseQualifiedTableName();
+    if (!this.consume('KW_DELETE')) { return false; }
+    if (!this.consume('KW_FROM')) { return false; }
+    if (!this.parseQualifiedTableName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_WHERE');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_WHERE')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -6214,9 +6679,7 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseReturningClause();
-      } catch(e) {
+      if (!this.parseReturningClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -6225,46 +6688,19 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseUpdateDeleteLimitClause();
-      } catch(e) {
+      if (!this.parseUpdateDeleteLimitClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('DeleteStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('DeleteStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseUpdateDeleteLimitClause() {
     const __memoStart = this.position;
     const __memoKey = 'UpdateDeleteLimitClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6273,60 +6709,97 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('UpdateDeleteLimitClause', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseUpdateDeleteLimitClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('UpdateDeleteLimitClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('UpdateDeleteLimitClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseUpdateDeleteLimitClauseBody() {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_ORDER');
-    this.consume('KW_BY');
-    this.parseOrderingTerm();
+      let _ok_1 = true;
+    if (!this.consume('KW_ORDER')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('KW_BY')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseOrderingTerm()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseOrderingTerm();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseOrderingTerm()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-      } catch (e) {
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_LIMIT');
-    this.parseExpr();
+    if (!this.consume('KW_LIMIT')) { return false; }
+    if (!this.parseExpr()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_3 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
+        let _ok_4 = true;
     // Group
     {
-    this.consume('KW_OFFSET');
-    this.parseExpr();
+    if (!this.consume('KW_OFFSET')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.parseExpr()) { _ok_4 = false; }
+      }
     }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -6334,57 +6807,35 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
+        let _ok_5 = true;
     // Group
     {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
+    if (!this.consume('TOKEN__2C_')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.parseExpr()) { _ok_5 = false; }
+      }
     }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_3 = false; }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('UpdateDeleteLimitClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('UpdateDeleteLimitClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseQualifiedTableName() {
     const __memoStart = this.position;
     const __memoKey = 'QualifiedTableName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6393,41 +6844,70 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('QualifiedTableName', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseQualifiedTableNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('QualifiedTableName', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('QualifiedTableName', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseQualifiedTableNameBody() {
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
+    if (!this.parseTableName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_INDEXED');
-    this.consume('KW_BY');
-    this.parseIndexName();
+        let _ok_2 = true;
+    if (!this.consume('KW_INDEXED')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.consume('KW_BY')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseIndexName()) { _ok_2 = false; }
+      }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -6435,54 +6915,32 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_NOT');
-    this.consume('KW_INDEXED');
+        let _ok_3 = true;
+    if (!this.consume('KW_NOT')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.consume('KW_INDEXED')) { _ok_3 = false; }
+      }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('QualifiedTableName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('QualifiedTableName', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseReturningClause() {
     const __memoStart = this.position;
     const __memoKey = 'ReturningClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6491,24 +6949,52 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ReturningClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_RETURNING');
-    this.parseResultColumn();
+    const __ok = this._parseReturningClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ReturningClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ReturningClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseReturningClauseBody() {
+    if (!this.consume('KW_RETURNING')) { return false; }
+    if (!this.parseResultColumn()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseResultColumn();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseResultColumn()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -6516,38 +7002,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ReturningClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ReturningClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseSelectStmt() {
     const __memoStart = this.position;
     const __memoKey = 'SelectStmt@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6556,34 +7017,60 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SelectStmt', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseSelectStmtBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SelectStmt', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SelectStmt', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSelectStmtBody() {
     // Optional: try parsing WithClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseWithClause();
-      } catch(e) {
+      if (!this.parseWithClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseSelectCore();
+    if (!this.parseSelectCore()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.parseCompoundOperator();
-    this.parseSelectCore();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.parseCompoundOperator()) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseSelectCore()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -6594,25 +7081,33 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_ORDER');
-    this.consume('KW_BY');
-    this.parseOrderingTerm();
+      let _ok_2 = true;
+    if (!this.consume('KW_ORDER')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.consume('KW_BY')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseOrderingTerm()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseOrderingTerm();
-      } catch (e) {
+      let _ok_3 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parseOrderingTerm()) { _ok_3 = false; }
+      }
+      if (!_ok_3) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-      } catch (e) {
+      }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -6621,46 +7116,19 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseLimitClause();
-      } catch(e) {
+      if (!this.parseLimitClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SelectStmt', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SelectStmt', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseWithClause() {
     const __memoStart = this.position;
     const __memoKey = 'WithClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6669,25 +7137,53 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('WithClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_WITH');
+    const __ok = this._parseWithClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('WithClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('WithClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseWithClauseBody() {
+    if (!this.consume('KW_WITH')) { return false; }
     if (this.match('KW_RECURSIVE')) { /* optional token matched */ }
-    this.parseCommonTableExpression();
+    if (!this.parseCommonTableExpression()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseCommonTableExpression();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseCommonTableExpression()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -6695,38 +7191,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('WithClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('WithClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCommonTableExpression() {
     const __memoStart = this.position;
     const __memoKey = 'CommonTableExpression@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6735,57 +7206,94 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CommonTableExpression', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseTableName();
+    const __ok = this._parseCommonTableExpressionBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CommonTableExpression', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CommonTableExpression', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCommonTableExpressionBody() {
+    if (!this.parseTableName()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseColumnName();
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseColumnName()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseColumnName()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
-      } catch (e) {
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__29_')) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_AS');
+    if (!this.consume('KW_AS')) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_3 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_NOT');
-    this.consume('KW_MATERIALIZED');
+        let _ok_4 = true;
+    if (!this.consume('KW_NOT')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.consume('KW_MATERIALIZED')) { _ok_4 = false; }
+      }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -6793,56 +7301,32 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_MATERIALIZED');
+        let _ok_5 = true;
+    if (!this.consume('KW_MATERIALIZED')) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_3 = false; }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('TOKEN__28_');
-    this.parseSelectStmt();
-    this.consume('TOKEN__29_');
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseSelectStmt()) { return false; }
+    if (!this.consume('TOKEN__29_')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CommonTableExpression', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CommonTableExpression', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseSelectCore() {
     const __memoStart = this.position;
     const __memoKey = 'SelectCore@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -6851,33 +7335,61 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SelectCore', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseSelectCoreBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SelectCore', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SelectCore', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSelectCoreBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_SELECT');
+      let _ok_1 = true;
+    if (!this.consume('KW_SELECT')) { _ok_1 = false; }
+      if (_ok_1) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_2 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DISTINCT');
+        let _ok_3 = true;
+    if (!this.consume('KW_DISTINCT')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -6885,132 +7397,121 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ALL');
+        let _ok_4 = true;
+    if (!this.consume('KW_ALL')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_2 = false; }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.parseResultColumn();
+      }
+      if (_ok_1) {
+    if (!this.parseResultColumn()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseResultColumn();
-      } catch (e) {
+      let _ok_5 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.parseResultColumn()) { _ok_5 = false; }
+      }
+      if (!_ok_5) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
+      }
+      if (_ok_1) {
     // Optional: try parsing FromClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseFromClause();
-      } catch(e) {
+      if (!this.parseFromClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+      if (_ok_1) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_WHERE');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_6 = true;
+    if (!this.consume('KW_WHERE')) { _ok_6 = false; }
+      if (_ok_6) {
+    if (!this.parseExpr()) { _ok_6 = false; }
+      }
+      if (!_ok_6) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_1) {
     // Optional: try parsing GroupByClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseGroupByClause();
-      } catch(e) {
+      if (!this.parseGroupByClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+      if (_ok_1) {
     // Optional: try parsing WindowClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseWindowClause();
-      } catch(e) {
+      if (!this.parseWindowClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseValuesClause();
+      let _ok_7 = true;
+    if (!this.parseValuesClause()) { _ok_7 = false; }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SelectCore', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SelectCore', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFromClause() {
     const __memoStart = this.position;
     const __memoKey = 'FromClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7019,49 +7520,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FromClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_FROM');
-    this.parseJoinClause();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseFromClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FromClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FromClause', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FromClause', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FromClause', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFromClauseBody() {
+    if (!this.consume('KW_FROM')) { return false; }
+    if (!this.parseJoinClause()) { return false; }
+
+    return true;
   }
   parseGroupByClause() {
     const __memoStart = this.position;
     const __memoKey = 'GroupByClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7070,25 +7572,53 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('GroupByClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_GROUP');
-    this.consume('KW_BY');
-    this.parseExpr();
+    const __ok = this._parseGroupByClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('GroupByClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('GroupByClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseGroupByClauseBody() {
+    if (!this.consume('KW_GROUP')) { return false; }
+    if (!this.consume('KW_BY')) { return false; }
+    if (!this.parseExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -7099,47 +7629,24 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_HAVING');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('KW_HAVING')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('GroupByClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('GroupByClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseWindowClause() {
     const __memoStart = this.position;
     const __memoKey = 'WindowClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7148,24 +7655,52 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('WindowClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_WINDOW');
-    this.parseNamedWindow();
+    const __ok = this._parseWindowClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('WindowClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('WindowClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseWindowClauseBody() {
+    if (!this.consume('KW_WINDOW')) { return false; }
+    if (!this.parseNamedWindow()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseNamedWindow();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseNamedWindow()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -7173,38 +7708,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('WindowClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('WindowClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseNamedWindow() {
     const __memoStart = this.position;
     const __memoKey = 'NamedWindow@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7213,50 +7723,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('NamedWindow', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseWindowName();
-    this.consume('KW_AS');
-    this.parseWindowDefn();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseNamedWindowBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('NamedWindow', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('NamedWindow', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('NamedWindow', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('NamedWindow', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseNamedWindowBody() {
+    if (!this.parseWindowName()) { return false; }
+    if (!this.consume('KW_AS')) { return false; }
+    if (!this.parseWindowDefn()) { return false; }
+
+    return true;
   }
   parseCompoundOperator() {
     const __memoStart = this.position;
     const __memoKey = 'CompoundOperator@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7265,83 +7776,89 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CompoundOperator', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseCompoundOperatorBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CompoundOperator', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CompoundOperator', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCompoundOperatorBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_UNION');
+      let _ok_1 = true;
+    if (!this.consume('KW_UNION')) { _ok_1 = false; }
+      if (_ok_1) {
     if (this.match('KW_ALL')) { /* optional token matched */ }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_INTERSECT');
+      let _ok_2 = true;
+    if (!this.consume('KW_INTERSECT')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_EXCEPT');
+      let _ok_3 = true;
+    if (!this.consume('KW_EXCEPT')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CompoundOperator', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CompoundOperator', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseLimitClause() {
     const __memoStart = this.position;
     const __memoKey = 'LimitClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7350,33 +7867,62 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('LimitClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_LIMIT');
-    this.parseExpr();
+    const __ok = this._parseLimitClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('LimitClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('LimitClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseLimitClauseBody() {
+    if (!this.consume('KW_LIMIT')) { return false; }
+    if (!this.parseExpr()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
+        let _ok_2 = true;
     // Group
     {
-    this.consume('KW_OFFSET');
-    this.parseExpr();
+    if (!this.consume('KW_OFFSET')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
     }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -7384,57 +7930,35 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
+        let _ok_3 = true;
     // Group
     {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
+    if (!this.consume('TOKEN__2C_')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parseExpr()) { _ok_3 = false; }
+      }
     }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('LimitClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('LimitClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseResultColumn() {
     const __memoStart = this.position;
     const __memoKey = 'ResultColumn@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7443,96 +7967,108 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ResultColumn', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseResultColumnBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ResultColumn', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ResultColumn', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseResultColumnBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2A_');
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2A_')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseTableName();
-    this.consume('TOKEN__2E_');
-    this.consume('TOKEN__2A_');
+      let _ok_2 = true;
+    if (!this.parseTableName()) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__2E_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__2A_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseExpr();
+      let _ok_3 = true;
+    if (!this.parseExpr()) { _ok_3 = false; }
+      if (_ok_3) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_4 = true;
     if (this.match('KW_AS')) { /* optional token matched */ }
-    this.parseColumnAlias();
-      } catch (e) {
+      if (_ok_4) {
+    if (!this.parseColumnAlias()) { _ok_4 = false; }
+      }
+      if (!_ok_4) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ResultColumn', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ResultColumn', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTableOrSubquery() {
     const __memoStart = this.position;
     const __memoKey = 'TableOrSubquery@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7541,104 +8077,149 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableOrSubquery', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseTableOrSubqueryBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableOrSubquery', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableOrSubquery', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableOrSubqueryBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_1 = true;
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableFunctionName();
-    this.consume('TOKEN__28_');
+      if (_ok_1) {
+    if (!this.parseTableFunctionName()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__28_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Optional: try parsing FunctionArguments
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseFunctionArguments();
-      } catch(e) {
+      if (!this.parseFunctionArguments()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__29_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_2 = true;
     if (this.match('KW_AS')) { /* optional token matched */ }
-    this.parseTableAlias();
-      } catch (e) {
+      if (_ok_2) {
+    if (!this.parseTableAlias()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_3 = true;
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
+      if (_ok_3) {
+    if (!this.parseTableName()) { _ok_3 = false; }
+      }
+      if (_ok_3) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_4 = true;
     if (this.match('KW_AS')) { /* optional token matched */ }
-    this.parseTableAlias();
-      } catch (e) {
+      if (_ok_4) {
+    if (!this.parseTableAlias()) { _ok_4 = false; }
+      }
+      if (!_ok_4) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_3) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_5 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_INDEXED');
-    this.consume('KW_BY');
-    this.parseIndexName();
+        let _ok_6 = true;
+    if (!this.consume('KW_INDEXED')) { _ok_6 = false; }
+      if (_ok_6) {
+    if (!this.consume('KW_BY')) { _ok_6 = false; }
+      }
+      if (_ok_6) {
+    if (!this.parseIndexName()) { _ok_6 = false; }
+      }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -7646,90 +8227,118 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_NOT');
-    this.consume('KW_INDEXED');
+        let _ok_7 = true;
+    if (!this.consume('KW_NOT')) { _ok_7 = false; }
+      if (_ok_7) {
+    if (!this.consume('KW_INDEXED')) { _ok_7 = false; }
+      }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_5 = false; }
+      if (!_ok_5) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseSelectStmt();
-    this.consume('TOKEN__29_');
+      let _ok_8 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_8 = false; }
+      if (_ok_8) {
+    if (!this.parseSelectStmt()) { _ok_8 = false; }
+      }
+      if (_ok_8) {
+    if (!this.consume('TOKEN__29_')) { _ok_8 = false; }
+      }
+      if (_ok_8) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_9 = true;
     if (this.match('KW_AS')) { /* optional token matched */ }
-    this.parseTableAlias();
-      } catch (e) {
+      if (_ok_9) {
+    if (!this.parseTableAlias()) { _ok_9 = false; }
+      }
+      if (!_ok_9) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_8) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseJoinClause();
-    this.consume('TOKEN__29_');
+      let _ok_10 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_10 = false; }
+      if (_ok_10) {
+    if (!this.parseJoinClause()) { _ok_10 = false; }
+      }
+      if (_ok_10) {
+    if (!this.consume('TOKEN__29_')) { _ok_10 = false; }
+      }
+      if (_ok_10) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_11 = true;
     if (this.match('KW_AS')) { /* optional token matched */ }
-    this.parseTableAlias();
-      } catch (e) {
+      if (_ok_11) {
+    if (!this.parseTableAlias()) { _ok_11 = false; }
+      }
+      if (!_ok_11) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_10) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseTableOrSubquery();
+      let _ok_12 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_12 = false; }
+      if (_ok_12) {
+    if (!this.parseTableOrSubquery()) { _ok_12 = false; }
+      }
+      if (_ok_12) {
     // Group +
     {
       let _count = 0;
       while (true) {
         const _loopStart = this.position;
         const _loopMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2C_');
-    this.parseTableOrSubquery();
-        } catch (e) {
+        let _ok_13 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_13 = false; }
+      if (_ok_13) {
+    if (!this.parseTableOrSubquery()) { _ok_13 = false; }
+      }
+        if (!_ok_13) {
           this.position = _loopStart;
           this.restoreEventState(_loopMark);
           break;
@@ -7737,63 +8346,46 @@ class Parser {
         if (this.position === _loopStart) break;
         _count++;
       }
-      if (_count === 0) throw __BACKTRACK_ERROR;
+      if (_count === 0) { _ok_12 = false; }
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_12) {
+    if (!this.consume('TOKEN__29_')) { _ok_12 = false; }
+      }
+      if (_ok_12) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_14 = true;
     if (this.match('KW_AS')) { /* optional token matched */ }
-    this.parseTableAlias();
-      } catch (e) {
+      if (_ok_14) {
+    if (!this.parseTableAlias()) { _ok_14 = false; }
+      }
+      if (!_ok_14) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_12) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableOrSubquery', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableOrSubquery', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseJoinClause() {
     const __memoStart = this.position;
     const __memoKey = 'JoinClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7802,60 +8394,59 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('JoinClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseTableOrSubquery();
+    const __ok = this._parseJoinClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('JoinClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('JoinClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseJoinClauseBody() {
+    if (!this.parseTableOrSubquery()) { return false; }
     while (true) {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseJoinTail();
-        if (this.position === savePos) break;
-      } catch(e) {
+      if (!this.parseJoinTail()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
         break;
       }
+      if (this.position === savePos) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('JoinClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('JoinClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseJoinTail() {
     const __memoStart = this.position;
     const __memoKey = 'JoinTail@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7864,93 +8455,100 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('JoinTail', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseJoinTailBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('JoinTail', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('JoinTail', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseJoinTailBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseTableOrSubquery();
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseTableOrSubquery()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseCrossJoinTail();
+      let _ok_2 = true;
+    if (!this.parseCrossJoinTail()) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseNaturalJoinTail();
+      let _ok_3 = true;
+    if (!this.parseNaturalJoinTail()) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseQualifiedJoinTail();
+      let _ok_4 = true;
+    if (!this.parseQualifiedJoinTail()) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('JoinTail', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('JoinTail', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCrossJoinTail() {
     const __memoStart = this.position;
     const __memoKey = 'CrossJoinTail@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -7959,50 +8557,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CrossJoinTail', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CROSS');
-    this.consume('KW_JOIN');
-    this.parseTableOrSubquery();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseCrossJoinTailBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CrossJoinTail', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CrossJoinTail', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CrossJoinTail', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CrossJoinTail', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCrossJoinTailBody() {
+    if (!this.consume('KW_CROSS')) { return false; }
+    if (!this.consume('KW_JOIN')) { return false; }
+    if (!this.parseTableOrSubquery()) { return false; }
+
+    return true;
   }
   parseNaturalJoinTail() {
     const __memoStart = this.position;
     const __memoKey = 'NaturalJoinTail@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8011,61 +8610,60 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('NaturalJoinTail', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_NATURAL');
+    const __ok = this._parseNaturalJoinTailBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('NaturalJoinTail', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('NaturalJoinTail', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseNaturalJoinTailBody() {
+    if (!this.consume('KW_NATURAL')) { return false; }
     // Optional: try parsing NaturalJoinType
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseNaturalJoinType();
-      } catch(e) {
+      if (!this.parseNaturalJoinType()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('KW_JOIN');
-    this.parseTableOrSubquery();
+    if (!this.consume('KW_JOIN')) { return false; }
+    if (!this.parseTableOrSubquery()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('NaturalJoinTail', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('NaturalJoinTail', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseNaturalJoinType() {
     const __memoStart = this.position;
     const __memoKey = 'NaturalJoinType@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8074,95 +8672,106 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('NaturalJoinType', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseNaturalJoinTypeBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('NaturalJoinType', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('NaturalJoinType', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseNaturalJoinTypeBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_INNER');
+      let _ok_1 = true;
+    if (!this.consume('KW_INNER')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_LEFT');
+      let _ok_2 = true;
+    if (!this.consume('KW_LEFT')) { _ok_2 = false; }
+      if (_ok_2) {
     if (this.match('KW_OUTER')) { /* optional token matched */ }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_RIGHT');
+      let _ok_3 = true;
+    if (!this.consume('KW_RIGHT')) { _ok_3 = false; }
+      if (_ok_3) {
     if (this.match('KW_OUTER')) { /* optional token matched */ }
+      }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_FULL');
+      let _ok_4 = true;
+    if (!this.consume('KW_FULL')) { _ok_4 = false; }
+      if (_ok_4) {
     if (this.match('KW_OUTER')) { /* optional token matched */ }
+      }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('NaturalJoinType', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('NaturalJoinType', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseQualifiedJoinTail() {
     const __memoStart = this.position;
     const __memoKey = 'QualifiedJoinTail@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8171,71 +8780,68 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('QualifiedJoinTail', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseQualifiedJoinTailBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('QualifiedJoinTail', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('QualifiedJoinTail', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseQualifiedJoinTailBody() {
     // Optional: try parsing QualifiedJoinType
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseQualifiedJoinType();
-      } catch(e) {
+      if (!this.parseQualifiedJoinType()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('KW_JOIN');
-    this.parseTableOrSubquery();
+    if (!this.consume('KW_JOIN')) { return false; }
+    if (!this.parseTableOrSubquery()) { return false; }
     // Optional: try parsing JoinConstraint
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseJoinConstraint();
-      } catch(e) {
+      if (!this.parseJoinConstraint()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('QualifiedJoinTail', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('QualifiedJoinTail', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseQualifiedJoinType() {
     const __memoStart = this.position;
     const __memoKey = 'QualifiedJoinType@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8244,95 +8850,106 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('QualifiedJoinType', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseQualifiedJoinTypeBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('QualifiedJoinType', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('QualifiedJoinType', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseQualifiedJoinTypeBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_INNER');
+      let _ok_1 = true;
+    if (!this.consume('KW_INNER')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_LEFT');
+      let _ok_2 = true;
+    if (!this.consume('KW_LEFT')) { _ok_2 = false; }
+      if (_ok_2) {
     if (this.match('KW_OUTER')) { /* optional token matched */ }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_RIGHT');
+      let _ok_3 = true;
+    if (!this.consume('KW_RIGHT')) { _ok_3 = false; }
+      if (_ok_3) {
     if (this.match('KW_OUTER')) { /* optional token matched */ }
+      }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_FULL');
+      let _ok_4 = true;
+    if (!this.consume('KW_FULL')) { _ok_4 = false; }
+      if (_ok_4) {
     if (this.match('KW_OUTER')) { /* optional token matched */ }
+      }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('QualifiedJoinType', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('QualifiedJoinType', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseJoinConstraint() {
     const __memoStart = this.position;
     const __memoKey = 'JoinConstraint@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8341,90 +8958,105 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('JoinConstraint', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseJoinConstraintBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('JoinConstraint', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('JoinConstraint', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseJoinConstraintBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_ON');
-    this.parseExpr();
+      let _ok_1 = true;
+    if (!this.consume('KW_ON')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_USING');
-    this.consume('TOKEN__28_');
-    this.parseColumnName();
+      let _ok_2 = true;
+    if (!this.consume('KW_USING')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__28_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseColumnName()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseColumnName();
-      } catch (e) {
+      let _ok_3 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parseColumnName()) { _ok_3 = false; }
+      }
+      if (!_ok_3) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__29_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('JoinConstraint', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('JoinConstraint', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseOrderingTerm() {
     const __memoStart = this.position;
     const __memoKey = 'OrderingTerm@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8433,23 +9065,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('OrderingTerm', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseExpr();
+    const __ok = this._parseOrderingTermBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('OrderingTerm', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('OrderingTerm', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseOrderingTermBody() {
+    if (!this.parseExpr()) { return false; }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_COLLATE');
-    this.parseCollationName();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_COLLATE')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseCollationName()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -8458,15 +9118,16 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_2 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ASC');
+        let _ok_3 = true;
+    if (!this.consume('KW_ASC')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -8474,16 +9135,17 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DESC');
+        let _ok_4 = true;
+    if (!this.consume('KW_DESC')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_2 = false; }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -8492,18 +9154,20 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_NULLS');
+      let _ok_5 = true;
+    if (!this.consume('KW_NULLS')) { _ok_5 = false; }
+      if (_ok_5) {
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_FIRST');
+        let _ok_6 = true;
+    if (!this.consume('KW_FIRST')) { _ok_6 = false; }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -8511,54 +9175,31 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_LAST');
+        let _ok_7 = true;
+    if (!this.consume('KW_LAST')) { _ok_7 = false; }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_5 = false; }
     }
-      } catch (e) {
+      }
+      if (!_ok_5) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('OrderingTerm', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('OrderingTerm', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseIndexedColumn() {
     const __memoStart = this.position;
     const __memoKey = 'IndexedColumn@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8567,24 +9208,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('IndexedColumn', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseIndexedColumnBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('IndexedColumn', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('IndexedColumn', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseIndexedColumnBody() {
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseColumnName();
+        let _ok_1 = true;
+    if (!this.parseColumnName()) { _ok_1 = false; }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -8592,24 +9260,27 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseExpr();
+        let _ok_2 = true;
+    if (!this.parseExpr()) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_COLLATE');
-    this.parseCollationName();
-      } catch (e) {
+      let _ok_3 = true;
+    if (!this.consume('KW_COLLATE')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.parseCollationName()) { _ok_3 = false; }
+      }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -8618,15 +9289,16 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_4 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ASC');
+        let _ok_5 = true;
+    if (!this.consume('KW_ASC')) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -8634,53 +9306,29 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DESC');
+        let _ok_6 = true;
+    if (!this.consume('KW_DESC')) { _ok_6 = false; }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_4 = false; }
+      if (!_ok_4) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('IndexedColumn', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('IndexedColumn', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseWindowDefn() {
     const __memoStart = this.position;
     const __memoKey = 'WindowDefn@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8689,22 +9337,46 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('WindowDefn', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('TOKEN__28_');
+    const __ok = this._parseWindowDefnBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('WindowDefn', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('WindowDefn', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseWindowDefnBody() {
+    if (!this.consume('TOKEN__28_')) { return false; }
     // Optional: try parsing BaseWindowName
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseBaseWindowName();
-      } catch(e) {
+      if (!this.parseBaseWindowName()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -8713,25 +9385,33 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_PARTITION');
-    this.consume('KW_BY');
-    this.parseExpr();
+      let _ok_1 = true;
+    if (!this.consume('KW_PARTITION')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('KW_BY')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-      } catch (e) {
+      }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -8740,25 +9420,33 @@ class Parser {
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_ORDER');
-    this.consume('KW_BY');
-    this.parseOrderingTerm();
+      let _ok_3 = true;
+    if (!this.consume('KW_ORDER')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.consume('KW_BY')) { _ok_3 = false; }
+      }
+      if (_ok_3) {
+    if (!this.parseOrderingTerm()) { _ok_3 = false; }
+      }
+      if (_ok_3) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseOrderingTerm();
-      } catch (e) {
+      let _ok_4 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.parseOrderingTerm()) { _ok_4 = false; }
+      }
+      if (!_ok_4) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-      } catch (e) {
+      }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
@@ -8767,47 +9455,20 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseFrameSpec();
-      } catch(e) {
+      if (!this.parseFrameSpec()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('TOKEN__29_');
+    if (!this.consume('TOKEN__29_')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('WindowDefn', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('WindowDefn', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseOverClause() {
     const __memoStart = this.position;
     const __memoKey = 'OverClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8816,25 +9477,52 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('OverClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_OVER');
+    const __ok = this._parseOverClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('OverClause', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('OverClause', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseOverClauseBody() {
+    if (!this.consume('KW_OVER')) { return false; }
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseWindowName();
+        let _ok_1 = true;
+    if (!this.parseWindowName()) { _ok_1 = false; }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -8842,49 +9530,25 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseWindowDefn();
+        let _ok_2 = true;
+    if (!this.parseWindowDefn()) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('OverClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('OverClause', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFilterClause() {
     const __memoStart = this.position;
     const __memoKey = 'FilterClause@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8893,52 +9557,53 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FilterClause', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_FILTER');
-    this.consume('TOKEN__28_');
-    this.consume('KW_WHERE');
-    this.parseExpr();
-    this.consume('TOKEN__29_');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseFilterClauseBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FilterClause', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FilterClause', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FilterClause', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FilterClause', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFilterClauseBody() {
+    if (!this.consume('KW_FILTER')) { return false; }
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.consume('KW_WHERE')) { return false; }
+    if (!this.parseExpr()) { return false; }
+    if (!this.consume('TOKEN__29_')) { return false; }
+
+    return true;
   }
   parseFrameSpec() {
     const __memoStart = this.position;
     const __memoKey = 'FrameSpec@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -8947,60 +9612,59 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FrameSpec', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseFrameUnit();
-    this.parseFrameExtent();
+    const __ok = this._parseFrameSpecBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FrameSpec', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FrameSpec', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFrameSpecBody() {
+    if (!this.parseFrameUnit()) { return false; }
+    if (!this.parseFrameExtent()) { return false; }
     // Optional: try parsing FrameExclude
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseFrameExclude();
-      } catch(e) {
+      if (!this.parseFrameExclude()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FrameSpec', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FrameSpec', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFrameUnit() {
     const __memoStart = this.position;
     const __memoKey = 'FrameUnit@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9009,82 +9673,86 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FrameUnit', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseFrameUnitBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FrameUnit', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FrameUnit', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFrameUnitBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_ROWS');
+      let _ok_1 = true;
+    if (!this.consume('KW_ROWS')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_RANGE');
+      let _ok_2 = true;
+    if (!this.consume('KW_RANGE')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_GROUPS');
+      let _ok_3 = true;
+    if (!this.consume('KW_GROUPS')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FrameUnit', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FrameUnit', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFrameExtent() {
     const __memoStart = this.position;
     const __memoKey = 'FrameExtent@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9093,75 +9761,84 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FrameExtent', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseFrameExtentBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FrameExtent', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FrameExtent', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFrameExtentBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseFrameBoundary();
+      let _ok_1 = true;
+    if (!this.parseFrameBoundary()) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_BETWEEN');
-    this.parseFrameBoundary();
-    this.consume('KW_AND');
-    this.parseFrameBoundary();
+      let _ok_2 = true;
+    if (!this.consume('KW_BETWEEN')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseFrameBoundary()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.consume('KW_AND')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseFrameBoundary()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FrameExtent', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FrameExtent', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFrameBoundary() {
     const __memoStart = this.position;
     const __memoKey = 'FrameBoundary@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9170,30 +9847,58 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FrameBoundary', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseFrameBoundaryBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FrameBoundary', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FrameBoundary', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFrameBoundaryBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_UNBOUNDED');
+      let _ok_1 = true;
+    if (!this.consume('KW_UNBOUNDED')) { _ok_1 = false; }
+      if (_ok_1) {
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_PRECEDING');
+        let _ok_2 = true;
+    if (!this.consume('KW_PRECEDING')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -9201,47 +9906,55 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_FOLLOWING');
+        let _ok_3 = true;
+    if (!this.consume('KW_FOLLOWING')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_1 = false; }
     }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_CURRENT');
-    this.consume('KW_ROW');
+      let _ok_4 = true;
+    if (!this.consume('KW_CURRENT')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.consume('KW_ROW')) { _ok_4 = false; }
+      }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseExpr();
+      let _ok_5 = true;
+    if (!this.parseExpr()) { _ok_5 = false; }
+      if (_ok_5) {
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_PRECEDING');
+        let _ok_6 = true;
+    if (!this.consume('KW_PRECEDING')) { _ok_6 = false; }
+        if (_ok_6) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -9249,58 +9962,36 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_FOLLOWING');
+        let _ok_7 = true;
+    if (!this.consume('KW_FOLLOWING')) { _ok_7 = false; }
+        if (_ok_7) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_5 = false; }
     }
+      }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FrameBoundary', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FrameBoundary', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFrameExclude() {
     const __memoStart = this.position;
     const __memoKey = 'FrameExclude@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9309,26 +10000,55 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FrameExclude', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_EXCLUDE');
+    const __ok = this._parseFrameExcludeBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FrameExclude', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FrameExclude', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFrameExcludeBody() {
+    if (!this.consume('KW_EXCLUDE')) { return false; }
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_NO');
-    this.consume('KW_OTHERS');
+        let _ok_1 = true;
+    if (!this.consume('KW_NO')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('KW_OTHERS')) { _ok_1 = false; }
+      }
+        if (_ok_1) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -9336,11 +10056,14 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_CURRENT');
-    this.consume('KW_ROW');
+        let _ok_2 = true;
+    if (!this.consume('KW_CURRENT')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.consume('KW_ROW')) { _ok_2 = false; }
+      }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -9348,10 +10071,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_GROUP');
+        let _ok_3 = true;
+    if (!this.consume('KW_GROUP')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -9359,49 +10083,25 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_TIES');
+        let _ok_4 = true;
+    if (!this.consume('KW_TIES')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { return false; }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FrameExclude', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FrameExclude', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseExpr() {
     const __memoStart = this.position;
     const __memoKey = 'Expr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9410,48 +10110,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('Expr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseOrExpr();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('Expr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('Expr', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('Expr', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('Expr', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseExprBody() {
+    if (!this.parseOrExpr()) { return false; }
+
+    return true;
   }
   parseOrExpr() {
     const __memoStart = this.position;
     const __memoKey = 'OrExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9460,23 +10161,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('OrExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseAndExpr();
+    const __ok = this._parseOrExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('OrExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('OrExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseOrExprBody() {
+    if (!this.parseAndExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('KW_OR');
-    this.parseAndExpr();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_OR')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseAndExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -9484,38 +10213,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('OrExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('OrExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseAndExpr() {
     const __memoStart = this.position;
     const __memoKey = 'AndExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9524,23 +10228,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('AndExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseNotExpr();
+    const __ok = this._parseAndExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('AndExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('AndExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseAndExprBody() {
+    if (!this.parseNotExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('KW_AND');
-    this.parseNotExpr();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_AND')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseNotExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -9548,38 +10280,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('AndExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('AndExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseNotExpr() {
     const __memoStart = this.position;
     const __memoKey = 'NotExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9588,49 +10295,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('NotExpr', this.position);
     }
-    let __ok = false;
-    try {
-    while (this.match('KW_NOT')) { /* zero or more */ }
-    this.parsePredicateExpr();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseNotExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('NotExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('NotExpr', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('NotExpr', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('NotExpr', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseNotExprBody() {
+    while (this.match('KW_NOT')) { /* zero or more */ }
+    if (!this.parsePredicateExpr()) { return false; }
+
+    return true;
   }
   parsePredicateExpr() {
     const __memoStart = this.position;
     const __memoKey = 'PredicateExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9639,60 +10347,59 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('PredicateExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseEqualityExpr();
+    const __ok = this._parsePredicateExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('PredicateExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('PredicateExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parsePredicateExprBody() {
+    if (!this.parseEqualityExpr()) { return false; }
     while (true) {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parsePredicateTail();
-        if (this.position === savePos) break;
-      } catch(e) {
+      if (!this.parsePredicateTail()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
         break;
       }
+      if (this.position === savePos) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('PredicateExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('PredicateExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parsePredicateTail() {
     const __memoStart = this.position;
     const __memoKey = 'PredicateTail@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9701,179 +10408,224 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('PredicateTail', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parsePredicateTailBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('PredicateTail', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('PredicateTail', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parsePredicateTailBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseQuantifiedComparisonTail();
+      let _ok_1 = true;
+    if (!this.parseQuantifiedComparisonTail()) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_ISNULL');
+      let _ok_2 = true;
+    if (!this.consume('KW_ISNULL')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NOTNULL');
+      let _ok_3 = true;
+    if (!this.consume('KW_NOTNULL')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NOT');
-    this.consume('KW_NULL');
+      let _ok_4 = true;
+    if (!this.consume('KW_NOT')) { _ok_4 = false; }
+      if (_ok_4) {
+    if (!this.consume('KW_NULL')) { _ok_4 = false; }
+      }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_5 = true;
     if (this.match('KW_NOT')) { /* optional token matched */ }
-    this.consume('KW_BETWEEN');
-    this.parseEqualityExpr();
-    this.consume('KW_AND');
-    this.parseEqualityExpr();
+      if (_ok_5) {
+    if (!this.consume('KW_BETWEEN')) { _ok_5 = false; }
+      }
+      if (_ok_5) {
+    if (!this.parseEqualityExpr()) { _ok_5 = false; }
+      }
+      if (_ok_5) {
+    if (!this.consume('KW_AND')) { _ok_5 = false; }
+      }
+      if (_ok_5) {
+    if (!this.parseEqualityExpr()) { _ok_5 = false; }
+      }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_6 = true;
     if (this.match('KW_NOT')) { /* optional token matched */ }
-    this.consume('KW_IN');
-    this.parseInRhs();
+      if (_ok_6) {
+    if (!this.consume('KW_IN')) { _ok_6 = false; }
+      }
+      if (_ok_6) {
+    if (!this.parseInRhs()) { _ok_6 = false; }
+      }
+      if (_ok_6) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_7 = true;
     if (this.match('KW_NOT')) { /* optional token matched */ }
-    this.consume('KW_LIKE');
-    this.parseEqualityExpr();
+      if (_ok_7) {
+    if (!this.consume('KW_LIKE')) { _ok_7 = false; }
+      }
+      if (_ok_7) {
+    if (!this.parseEqualityExpr()) { _ok_7 = false; }
+      }
+      if (_ok_7) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_ESCAPE');
-    this.parseEqualityExpr();
-      } catch (e) {
+      let _ok_8 = true;
+    if (!this.consume('KW_ESCAPE')) { _ok_8 = false; }
+      if (_ok_8) {
+    if (!this.parseEqualityExpr()) { _ok_8 = false; }
+      }
+      if (!_ok_8) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_9 = true;
     if (this.match('KW_NOT')) { /* optional token matched */ }
-    this.consume('KW_GLOB');
-    this.parseEqualityExpr();
+      if (_ok_9) {
+    if (!this.consume('KW_GLOB')) { _ok_9 = false; }
+      }
+      if (_ok_9) {
+    if (!this.parseEqualityExpr()) { _ok_9 = false; }
+      }
+      if (_ok_9) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_10 = true;
     if (this.match('KW_NOT')) { /* optional token matched */ }
-    this.consume('KW_REGEXP');
-    this.parseEqualityExpr();
+      if (_ok_10) {
+    if (!this.consume('KW_REGEXP')) { _ok_10 = false; }
+      }
+      if (_ok_10) {
+    if (!this.parseEqualityExpr()) { _ok_10 = false; }
+      }
+      if (_ok_10) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_11 = true;
     if (this.match('KW_NOT')) { /* optional token matched */ }
-    this.consume('KW_MATCH');
-    this.parseEqualityExpr();
+      if (_ok_11) {
+    if (!this.consume('KW_MATCH')) { _ok_11 = false; }
+      }
+      if (_ok_11) {
+    if (!this.parseEqualityExpr()) { _ok_11 = false; }
+      }
+      if (_ok_11) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('PredicateTail', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('PredicateTail', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseQuantifiedComparisonTail() {
     const __memoStart = this.position;
     const __memoKey = 'QuantifiedComparisonTail@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9882,115 +10634,121 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('QuantifiedComparisonTail', this.position);
     }
-    let __ok = false;
-    try {
-    // Group
-    {
-      let _matchedAlt = false;
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.parseEqualityOperator();
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
+    const __ok = this._parseQuantifiedComparisonTailBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.parseRelationalOperator();
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
-      }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      this.failureMemo.add(__memoKey);
     }
-    // Group
-    {
-      let _matchedAlt = false;
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ALL');
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('QuantifiedComparisonTail', this.position);
       }
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ANY');
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('QuantifiedComparisonTail', this.position);
       }
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.consume('KW_SOME');
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
-      }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
     }
-    this.consume('TOKEN__28_');
-    this.parseSelectStmt();
-    this.consume('TOKEN__29_');
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
+  _parseQuantifiedComparisonTailBody() {
+    // Group
+    {
+      let _matchedAlt = false;
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_1 = true;
+    if (!this.parseEqualityOperator()) { _ok_1 = false; }
+        if (_ok_1) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
         }
-        this.failureMemo.add(__memoKey);
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('QuantifiedComparisonTail', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('QuantifiedComparisonTail', this.position);
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_2 = true;
+    if (!this.parseRelationalOperator()) { _ok_2 = false; }
+        if (_ok_2) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
         }
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
+      if (!_matchedAlt) { return false; }
     }
+    // Group
+    {
+      let _matchedAlt = false;
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_3 = true;
+    if (!this.consume('KW_ALL')) { _ok_3 = false; }
+        if (_ok_3) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
+        }
+      }
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_4 = true;
+    if (!this.consume('KW_ANY')) { _ok_4 = false; }
+        if (_ok_4) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
+        }
+      }
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_5 = true;
+    if (!this.consume('KW_SOME')) { _ok_5 = false; }
+        if (_ok_5) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
+        }
+      }
+      if (!_matchedAlt) { return false; }
+    }
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseSelectStmt()) { return false; }
+    if (!this.consume('TOKEN__29_')) { return false; }
+
+    return true;
   }
   parseEqualityExpr() {
     const __memoStart = this.position;
     const __memoKey = 'EqualityExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -9999,60 +10757,59 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('EqualityExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseRelationalExpr();
+    const __ok = this._parseEqualityExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('EqualityExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('EqualityExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseEqualityExprBody() {
+    if (!this.parseRelationalExpr()) { return false; }
     while (true) {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseEqualityTail();
-        if (this.position === savePos) break;
-      } catch(e) {
+      if (!this.parseEqualityTail()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
         break;
       }
+      if (this.position === savePos) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('EqualityExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('EqualityExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseEqualityTail() {
     const __memoStart = this.position;
     const __memoKey = 'EqualityTail@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10061,87 +10818,100 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('EqualityTail', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseEqualityTailBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('EqualityTail', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('EqualityTail', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseEqualityTailBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseEqualityOperator();
-    this.parseRelationalExpr();
+      let _ok_1 = true;
+    if (!this.parseEqualityOperator()) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseRelationalExpr()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_IS');
+      let _ok_2 = true;
+    if (!this.consume('KW_IS')) { _ok_2 = false; }
+      if (_ok_2) {
     if (this.match('KW_NOT')) { /* optional token matched */ }
+      }
+      if (_ok_2) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_DISTINCT');
-    this.consume('KW_FROM');
-      } catch (e) {
+      let _ok_3 = true;
+    if (!this.consume('KW_DISTINCT')) { _ok_3 = false; }
+      if (_ok_3) {
+    if (!this.consume('KW_FROM')) { _ok_3 = false; }
+      }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.parseRelationalExpr();
+      }
+      if (_ok_2) {
+    if (!this.parseRelationalExpr()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('EqualityTail', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('EqualityTail', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseEqualityOperator() {
     const __memoStart = this.position;
     const __memoKey = 'EqualityOperator@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10150,92 +10920,97 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('EqualityOperator', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseEqualityOperatorBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('EqualityOperator', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('EqualityOperator', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseEqualityOperatorBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3D_');
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__3D_')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3D__3D_');
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__3D__3D_')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3C__3E_');
+      let _ok_3 = true;
+    if (!this.consume('TOKEN__3C__3E_')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__21__3D_');
+      let _ok_4 = true;
+    if (!this.consume('TOKEN__21__3D_')) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('EqualityOperator', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('EqualityOperator', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseRelationalExpr() {
     const __memoStart = this.position;
     const __memoKey = 'RelationalExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10244,23 +11019,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('RelationalExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseBitwiseExpr();
+    const __ok = this._parseRelationalExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('RelationalExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('RelationalExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseRelationalExprBody() {
+    if (!this.parseBitwiseExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.parseRelationalOperator();
-    this.parseBitwiseExpr();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.parseRelationalOperator()) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseBitwiseExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -10268,38 +11071,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('RelationalExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('RelationalExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseRelationalOperator() {
     const __memoStart = this.position;
     const __memoKey = 'RelationalOperator@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10308,92 +11086,97 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('RelationalOperator', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseRelationalOperatorBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('RelationalOperator', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('RelationalOperator', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseRelationalOperatorBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3C_');
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__3C_')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3C__3D_');
+      let _ok_2 = true;
+    if (!this.consume('TOKEN__3C__3D_')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3E_');
+      let _ok_3 = true;
+    if (!this.consume('TOKEN__3E_')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__3E__3D_');
+      let _ok_4 = true;
+    if (!this.consume('TOKEN__3E__3D_')) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('RelationalOperator', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('RelationalOperator', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseInRhs() {
     const __memoStart = this.position;
     const __memoKey = 'InRhs@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10402,33 +11185,61 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('InRhs', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseInRhsBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('InRhs', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('InRhs', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseInRhsBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_1 = false; }
+      if (_ok_1) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_2 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseSelectStmt();
+        let _ok_3 = true;
+    if (!this.parseSelectStmt()) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10436,132 +11247,122 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.parseExpr();
+        let _ok_4 = true;
+    if (!this.parseExpr()) { _ok_4 = false; }
+      if (_ok_4) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_5 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_5 = false; }
+      if (_ok_5) {
+    if (!this.parseExpr()) { _ok_5 = false; }
+      }
+      if (!_ok_5) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
+      }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_2 = false; }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__29_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_6 = true;
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableFunctionName();
-    this.consume('TOKEN__28_');
+      if (_ok_6) {
+    if (!this.parseTableFunctionName()) { _ok_6 = false; }
+      }
+      if (_ok_6) {
+    if (!this.consume('TOKEN__28_')) { _ok_6 = false; }
+      }
+      if (_ok_6) {
     // Optional: try parsing FunctionArguments
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseFunctionArguments();
-      } catch(e) {
+      if (!this.parseFunctionArguments()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('TOKEN__29_');
+      }
+      if (_ok_6) {
+    if (!this.consume('TOKEN__29_')) { _ok_6 = false; }
+      }
+      if (_ok_6) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_7 = true;
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
+      if (_ok_7) {
+    if (!this.parseTableName()) { _ok_7 = false; }
+      }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('InRhs', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('InRhs', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseBitwiseExpr() {
     const __memoStart = this.position;
     const __memoKey = 'BitwiseExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10570,30 +11371,57 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('BitwiseExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseAddExpr();
+    const __ok = this._parseBitwiseExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('BitwiseExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('BitwiseExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseBitwiseExprBody() {
+    if (!this.parseAddExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
+      let _ok_1 = true;
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__26_');
+        let _ok_2 = true;
+    if (!this.consume('TOKEN__26_')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10601,10 +11429,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__7C_');
+        let _ok_3 = true;
+    if (!this.consume('TOKEN__7C_')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10612,10 +11441,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__3C__3C_');
+        let _ok_4 = true;
+    if (!this.consume('TOKEN__3C__3C_')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10623,18 +11453,21 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__3E__3E_');
+        let _ok_5 = true;
+    if (!this.consume('TOKEN__3E__3E_')) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_1 = false; }
     }
-    this.parseAddExpr();
-      } catch (e) {
+      if (_ok_1) {
+    if (!this.parseAddExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -10642,38 +11475,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('BitwiseExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('BitwiseExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseAddExpr() {
     const __memoStart = this.position;
     const __memoKey = 'AddExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10682,30 +11490,57 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('AddExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseMultiplyExpr();
+    const __ok = this._parseAddExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('AddExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('AddExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseAddExprBody() {
+    if (!this.parseMultiplyExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
+      let _ok_1 = true;
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2B_');
+        let _ok_2 = true;
+    if (!this.consume('TOKEN__2B_')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10713,18 +11548,21 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2D_');
+        let _ok_3 = true;
+    if (!this.consume('TOKEN__2D_')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_1 = false; }
     }
-    this.parseMultiplyExpr();
-      } catch (e) {
+      if (_ok_1) {
+    if (!this.parseMultiplyExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -10732,38 +11570,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('AddExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('AddExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseMultiplyExpr() {
     const __memoStart = this.position;
     const __memoKey = 'MultiplyExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10772,30 +11585,57 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('MultiplyExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseConcatExpr();
+    const __ok = this._parseMultiplyExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('MultiplyExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('MultiplyExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseMultiplyExprBody() {
+    if (!this.parseConcatExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
+      let _ok_1 = true;
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2A_');
+        let _ok_2 = true;
+    if (!this.consume('TOKEN__2A_')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10803,10 +11643,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2F_');
+        let _ok_3 = true;
+    if (!this.consume('TOKEN__2F_')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10814,18 +11655,21 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__25_');
+        let _ok_4 = true;
+    if (!this.consume('TOKEN__25_')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_1 = false; }
     }
-    this.parseConcatExpr();
-      } catch (e) {
+      if (_ok_1) {
+    if (!this.parseConcatExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -10833,38 +11677,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('MultiplyExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('MultiplyExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseConcatExpr() {
     const __memoStart = this.position;
     const __memoKey = 'ConcatExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10873,30 +11692,57 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ConcatExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseCollateExpr();
+    const __ok = this._parseConcatExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ConcatExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ConcatExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseConcatExprBody() {
+    if (!this.parseCollateExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
+      let _ok_1 = true;
     // Group
     {
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__7C__7C_');
+        let _ok_2 = true;
+    if (!this.consume('TOKEN__7C__7C_')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10904,10 +11750,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2D__3E_');
+        let _ok_3 = true;
+    if (!this.consume('TOKEN__2D__3E_')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -10915,18 +11762,21 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2D__3E__3E_');
+        let _ok_4 = true;
+    if (!this.consume('TOKEN__2D__3E__3E_')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!_matchedAlt) { _ok_1 = false; }
     }
-    this.parseCollateExpr();
-      } catch (e) {
+      if (_ok_1) {
+    if (!this.parseCollateExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -10934,38 +11784,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ConcatExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ConcatExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCollateExpr() {
     const __memoStart = this.position;
     const __memoKey = 'CollateExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -10974,23 +11799,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CollateExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseUnaryExpr();
+    const __ok = this._parseCollateExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CollateExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CollateExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCollateExprBody() {
+    if (!this.parseUnaryExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('KW_COLLATE');
-    this.parseCollationName();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('KW_COLLATE')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseCollationName()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
@@ -10998,38 +11851,13 @@ class Parser {
       if (this.position === _loopStart) break;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CollateExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CollateExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseUnaryExpr() {
     const __memoStart = this.position;
     const __memoKey = 'UnaryExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11038,27 +11866,54 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('UnaryExpr', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseUnaryExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('UnaryExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('UnaryExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseUnaryExprBody() {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2B_');
+        let _ok_2 = true;
+    if (!this.consume('TOKEN__2B_')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -11066,10 +11921,11 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2D_');
+        let _ok_3 = true;
+    if (!this.consume('TOKEN__2D_')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -11077,56 +11933,32 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__7E_');
+        let _ok_4 = true;
+    if (!this.consume('TOKEN__7E_')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.parsePrimaryExpr();
+    if (!this.parsePrimaryExpr()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('UnaryExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('UnaryExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parsePrimaryExpr() {
     const __memoStart = this.position;
     const __memoKey = 'PrimaryExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11135,166 +11967,186 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('PrimaryExpr', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parsePrimaryExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('PrimaryExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('PrimaryExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parsePrimaryExprBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseLiteralValue();
+      let _ok_1 = true;
+    if (!this.parseLiteralValue()) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('BindParameter');
+      let _ok_2 = true;
+    if (!this.consume('BindParameter')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseFunctionInvocation();
+      let _ok_3 = true;
+    if (!this.parseFunctionInvocation()) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseQualifiedColumnRef();
+      let _ok_4 = true;
+    if (!this.parseQualifiedColumnRef()) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseCastExpr();
+      let _ok_5 = true;
+    if (!this.parseCastExpr()) { _ok_5 = false; }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseCaseExpr();
+      let _ok_6 = true;
+    if (!this.parseCaseExpr()) { _ok_6 = false; }
+      if (_ok_6) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseExistsExpr();
+      let _ok_7 = true;
+    if (!this.parseExistsExpr()) { _ok_7 = false; }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseRaiseFunction();
+      let _ok_8 = true;
+    if (!this.parseRaiseFunction()) { _ok_8 = false; }
+      if (_ok_8) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseSelectStmt();
-    this.consume('TOKEN__29_');
+      let _ok_9 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_9 = false; }
+      if (_ok_9) {
+    if (!this.parseSelectStmt()) { _ok_9 = false; }
+      }
+      if (_ok_9) {
+    if (!this.consume('TOKEN__29_')) { _ok_9 = false; }
+      }
+      if (_ok_9) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseRowValueExpr();
+      let _ok_10 = true;
+    if (!this.parseRowValueExpr()) { _ok_10 = false; }
+      if (_ok_10) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('TOKEN__29_');
+      let _ok_11 = true;
+    if (!this.consume('TOKEN__28_')) { _ok_11 = false; }
+      if (_ok_11) {
+    if (!this.parseExpr()) { _ok_11 = false; }
+      }
+      if (_ok_11) {
+    if (!this.consume('TOKEN__29_')) { _ok_11 = false; }
+      }
+      if (_ok_11) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('PrimaryExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('PrimaryExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseRowValueExpr() {
     const __memoStart = this.position;
     const __memoKey = 'RowValueExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11303,66 +12155,69 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('RowValueExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
+    const __ok = this._parseRowValueExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('RowValueExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('RowValueExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseRowValueExprBody() {
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseExpr()) { return false; }
+    if (!this.consume('TOKEN__2C_')) { return false; }
+    if (!this.parseExpr()) { return false; }
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (!_ok_1) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-    this.consume('TOKEN__29_');
+    if (!this.consume('TOKEN__29_')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('RowValueExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('RowValueExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseQualifiedColumnRef() {
     const __memoStart = this.position;
     const __memoKey = 'QualifiedColumnRef@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11371,88 +12226,104 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('QualifiedColumnRef', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseQualifiedColumnRefBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('QualifiedColumnRef', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('QualifiedColumnRef', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseQualifiedColumnRefBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseSchemaName();
-    this.consume('TOKEN__2E_');
-    this.parseTableName();
-    this.consume('TOKEN__2E_');
-    this.parseColumnName();
+      let _ok_1 = true;
+    if (!this.parseSchemaName()) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__2E_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseTableName()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.consume('TOKEN__2E_')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseColumnName()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseTableName();
-    this.consume('TOKEN__2E_');
-    this.parseColumnName();
+      let _ok_2 = true;
+    if (!this.parseTableName()) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__2E_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseColumnName()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseColumnName();
+      let _ok_3 = true;
+    if (!this.parseColumnName()) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('QualifiedColumnRef', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('QualifiedColumnRef', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFunctionInvocation() {
     const __memoStart = this.position;
     const __memoKey = 'FunctionInvocation@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11461,35 +12332,57 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FunctionInvocation', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseFunctionName();
-    this.consume('TOKEN__28_');
+    const __ok = this._parseFunctionInvocationBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FunctionInvocation', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FunctionInvocation', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFunctionInvocationBody() {
+    if (!this.parseFunctionName()) { return false; }
+    if (!this.consume('TOKEN__28_')) { return false; }
     // Optional: try parsing FunctionArguments
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseFunctionArguments();
-      } catch(e) {
+      if (!this.parseFunctionArguments()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.consume('TOKEN__29_');
+    if (!this.consume('TOKEN__29_')) { return false; }
     // Optional: try parsing FilterClause
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseFilterClause();
-      } catch(e) {
+      if (!this.parseFilterClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -11498,46 +12391,19 @@ class Parser {
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseOverClause();
-      } catch(e) {
+      if (!this.parseOverClause()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FunctionInvocation', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FunctionInvocation', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseFunctionArguments() {
     const __memoStart = this.position;
     const __memoKey = 'FunctionArguments@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11546,42 +12412,70 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FunctionArguments', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseFunctionArgumentsBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FunctionArguments', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FunctionArguments', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFunctionArgumentsBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2A_');
+      let _ok_1 = true;
+    if (!this.consume('TOKEN__2A_')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
+      let _ok_2 = true;
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_3 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_DISTINCT');
+        let _ok_4 = true;
+    if (!this.consume('KW_DISTINCT')) { _ok_4 = false; }
+        if (_ok_4) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -11589,104 +12483,97 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ALL');
+        let _ok_5 = true;
+    if (!this.consume('KW_ALL')) { _ok_5 = false; }
+        if (_ok_5) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_3 = false; }
+      if (!_ok_3) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.parseExpr();
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+      if (_ok_2) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_6 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_6 = false; }
+      if (_ok_6) {
+    if (!this.parseExpr()) { _ok_6 = false; }
+      }
+      if (!_ok_6) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
+      }
+      if (_ok_2) {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_ORDER');
-    this.consume('KW_BY');
-    this.parseOrderingTerm();
+      let _ok_7 = true;
+    if (!this.consume('KW_ORDER')) { _ok_7 = false; }
+      if (_ok_7) {
+    if (!this.consume('KW_BY')) { _ok_7 = false; }
+      }
+      if (_ok_7) {
+    if (!this.parseOrderingTerm()) { _ok_7 = false; }
+      }
+      if (_ok_7) {
     // Group *
     while (true) {
       const _loopStart = this.position;
       const _loopMark = this.markEventState();
-      try {
-    this.consume('TOKEN__2C_');
-    this.parseOrderingTerm();
-      } catch (e) {
+      let _ok_8 = true;
+    if (!this.consume('TOKEN__2C_')) { _ok_8 = false; }
+      if (_ok_8) {
+    if (!this.parseOrderingTerm()) { _ok_8 = false; }
+      }
+      if (!_ok_8) {
         this.position = _loopStart;
         this.restoreEventState(_loopMark);
         break;
       }
       if (this.position === _loopStart) break;
     }
-      } catch (e) {
+      }
+      if (!_ok_7) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
+      }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FunctionArguments', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FunctionArguments', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseCastExpr() {
     const __memoStart = this.position;
     const __memoKey = 'CastExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11695,53 +12582,54 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CastExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CAST');
-    this.consume('TOKEN__28_');
-    this.parseExpr();
-    this.consume('KW_AS');
-    this.parseTypeName();
-    this.consume('TOKEN__29_');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseCastExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CastExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CastExpr', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CastExpr', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CastExpr', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCastExprBody() {
+    if (!this.consume('KW_CAST')) { return false; }
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseExpr()) { return false; }
+    if (!this.consume('KW_AS')) { return false; }
+    if (!this.parseTypeName()) { return false; }
+    if (!this.consume('TOKEN__29_')) { return false; }
+
+    return true;
   }
   parseCaseExpr() {
     const __memoStart = this.position;
     const __memoKey = 'CaseExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11750,22 +12638,46 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CaseExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_CASE');
+    const __ok = this._parseCaseExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CaseExpr', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CaseExpr', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCaseExprBody() {
+    if (!this.consume('KW_CASE')) { return false; }
     // Optional: try parsing Expr
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseExpr();
-      } catch(e) {
+      if (!this.parseExpr()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
@@ -11776,12 +12688,18 @@ class Parser {
       while (true) {
         const _loopStart = this.position;
         const _loopMark = this.markEventState();
-        try {
-    this.consume('KW_WHEN');
-    this.parseExpr();
-    this.consume('KW_THEN');
-    this.parseExpr();
-        } catch (e) {
+        let _ok_1 = true;
+    if (!this.consume('KW_WHEN')) { _ok_1 = false; }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.consume('KW_THEN')) { _ok_1 = false; }
+      }
+      if (_ok_1) {
+    if (!this.parseExpr()) { _ok_1 = false; }
+      }
+        if (!_ok_1) {
           this.position = _loopStart;
           this.restoreEventState(_loopMark);
           break;
@@ -11789,54 +12707,31 @@ class Parser {
         if (this.position === _loopStart) break;
         _count++;
       }
-      if (_count === 0) throw __BACKTRACK_ERROR;
+      if (_count === 0) { return false; }
     }
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
-    this.consume('KW_ELSE');
-    this.parseExpr();
-      } catch (e) {
+      let _ok_2 = true;
+    if (!this.consume('KW_ELSE')) { _ok_2 = false; }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+      if (!_ok_2) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('KW_END');
+    if (!this.consume('KW_END')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CaseExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CaseExpr', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseExistsExpr() {
     const __memoStart = this.position;
     const __memoKey = 'ExistsExpr@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11845,51 +12740,52 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ExistsExpr', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_EXISTS');
-    this.consume('TOKEN__28_');
-    this.parseSelectStmt();
-    this.consume('TOKEN__29_');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseExistsExprBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ExistsExpr', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ExistsExpr', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ExistsExpr', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ExistsExpr', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseExistsExprBody() {
+    if (!this.consume('KW_EXISTS')) { return false; }
+    if (!this.consume('TOKEN__28_')) { return false; }
+    if (!this.parseSelectStmt()) { return false; }
+    if (!this.consume('TOKEN__29_')) { return false; }
+
+    return true;
   }
   parseRaiseFunction() {
     const __memoStart = this.position;
     const __memoKey = 'RaiseFunction@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -11898,116 +12794,126 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('RaiseFunction', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_RAISE');
-    this.consume('TOKEN__28_');
-    // Group
-    {
-      let _matchedAlt = false;
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.consume('KW_IGNORE');
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
+    const __ok = this._parseRaiseFunctionBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    // Group
-    {
-      let _matchedAlt = false;
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ROLLBACK');
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
-      }
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.consume('KW_ABORT');
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
-      }
-      if (!_matchedAlt) {
-        const _altStart = this.position;
-        const _altMark = this.markEventState();
-        try {
-    this.consume('KW_FAIL');
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
-      }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      this.failureMemo.add(__memoKey);
     }
-    this.consume('TOKEN__2C_');
-    this.parseExpr();
-          _matchedAlt = true;
-        } catch (e) {
-          this.position = _altStart;
-          this.restoreEventState(_altMark);
-        }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('RaiseFunction', this.position);
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('RaiseFunction', this.position);
+      }
     }
-    this.consume('TOKEN__29_');
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
+  _parseRaiseFunctionBody() {
+    if (!this.consume('KW_RAISE')) { return false; }
+    if (!this.consume('TOKEN__28_')) { return false; }
+    // Group
+    {
+      let _matchedAlt = false;
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_1 = true;
+    if (!this.consume('KW_IGNORE')) { _ok_1 = false; }
+        if (_ok_1) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
         }
-        this.failureMemo.add(__memoKey);
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('RaiseFunction', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('RaiseFunction', this.position);
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_2 = true;
+    // Group
+    {
+      let _matchedAlt = false;
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_3 = true;
+    if (!this.consume('KW_ROLLBACK')) { _ok_3 = false; }
+        if (_ok_3) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
         }
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_4 = true;
+    if (!this.consume('KW_ABORT')) { _ok_4 = false; }
+        if (_ok_4) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
         }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
       }
+      if (!_matchedAlt) {
+        const _altStart = this.position;
+        const _altMark = this.markEventState();
+        let _ok_5 = true;
+    if (!this.consume('KW_FAIL')) { _ok_5 = false; }
+        if (_ok_5) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
+        }
+      }
+      if (!_matchedAlt) { _ok_2 = false; }
     }
+      if (_ok_2) {
+    if (!this.consume('TOKEN__2C_')) { _ok_2 = false; }
+      }
+      if (_ok_2) {
+    if (!this.parseExpr()) { _ok_2 = false; }
+      }
+        if (_ok_2) {
+          _matchedAlt = true;
+        } else {
+          this.position = _altStart;
+          this.restoreEventState(_altMark);
+        }
+      }
+      if (!_matchedAlt) { return false; }
+    }
+    if (!this.consume('TOKEN__29_')) { return false; }
+
+    return true;
   }
   parseLiteralValue() {
     const __memoStart = this.position;
     const __memoKey = 'LiteralValue@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12016,142 +12922,152 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('LiteralValue', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseLiteralValueBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('LiteralValue', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('LiteralValue', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseLiteralValueBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('NumericLiteral');
+      let _ok_1 = true;
+    if (!this.consume('NumericLiteral')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('StringLiteral');
+      let _ok_2 = true;
+    if (!this.consume('StringLiteral')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('BlobLiteral');
+      let _ok_3 = true;
+    if (!this.consume('BlobLiteral')) { _ok_3 = false; }
+      if (_ok_3) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_NULL');
+      let _ok_4 = true;
+    if (!this.consume('KW_NULL')) { _ok_4 = false; }
+      if (_ok_4) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_TRUE');
+      let _ok_5 = true;
+    if (!this.consume('KW_TRUE')) { _ok_5 = false; }
+      if (_ok_5) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_FALSE');
+      let _ok_6 = true;
+    if (!this.consume('KW_FALSE')) { _ok_6 = false; }
+      if (_ok_6) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_CURRENT_TIME');
+      let _ok_7 = true;
+    if (!this.consume('KW_CURRENT_TIME')) { _ok_7 = false; }
+      if (_ok_7) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_CURRENT_DATE');
+      let _ok_8 = true;
+    if (!this.consume('KW_CURRENT_DATE')) { _ok_8 = false; }
+      if (_ok_8) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('KW_CURRENT_TIMESTAMP');
+      let _ok_9 = true;
+    if (!this.consume('KW_CURRENT_TIMESTAMP')) { _ok_9 = false; }
+      if (_ok_9) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('LiteralValue', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('LiteralValue', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseSignedNumber() {
     const __memoStart = this.position;
     const __memoKey = 'SignedNumber@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12160,27 +13076,54 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SignedNumber', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseSignedNumberBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SignedNumber', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SignedNumber', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSignedNumberBody() {
     // Group ?
     {
       const _optStart = this.position;
       const _optMark = this.markEventState();
-      try {
+      let _ok_1 = true;
       let _matchedAlt = false;
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2B_');
+        let _ok_2 = true;
+    if (!this.consume('TOKEN__2B_')) { _ok_2 = false; }
+        if (_ok_2) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
@@ -12188,54 +13131,30 @@ class Parser {
       if (!_matchedAlt) {
         const _altStart = this.position;
         const _altMark = this.markEventState();
-        try {
-    this.consume('TOKEN__2D_');
+        let _ok_3 = true;
+    if (!this.consume('TOKEN__2D_')) { _ok_3 = false; }
+        if (_ok_3) {
           _matchedAlt = true;
-        } catch (e) {
+        } else {
           this.position = _altStart;
           this.restoreEventState(_altMark);
         }
       }
-      if (!_matchedAlt) { throw __BACKTRACK_ERROR; }
-      } catch (e) {
+      if (!_matchedAlt) { _ok_1 = false; }
+      if (!_ok_1) {
         this.position = _optStart;
         this.restoreEventState(_optMark);
       }
     }
-    this.consume('NumericLiteral');
+    if (!this.consume('NumericLiteral')) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SignedNumber', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SignedNumber', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseSchemaQualifier() {
     const __memoStart = this.position;
     const __memoKey = 'SchemaQualifier@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12244,49 +13163,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SchemaQualifier', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseSchemaName();
-    this.consume('TOKEN__2E_');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseSchemaQualifierBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SchemaQualifier', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SchemaQualifier', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SchemaQualifier', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SchemaQualifier', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSchemaQualifierBody() {
+    if (!this.parseSchemaName()) { return false; }
+    if (!this.consume('TOKEN__2E_')) { return false; }
+
+    return true;
   }
   parseQualifiedTableRef() {
     const __memoStart = this.position;
     const __memoKey = 'QualifiedTableRef@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12295,59 +13215,58 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('QualifiedTableRef', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseQualifiedTableRefBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('QualifiedTableRef', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('QualifiedTableRef', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseQualifiedTableRefBody() {
     // Optional: try parsing SchemaQualifier
     {
       const savePos = this.position;
       const saveMark = this.markEventState();
-      try {
-        this.parseSchemaQualifier();
-      } catch(e) {
+      if (!this.parseSchemaQualifier()) {
         this.position = savePos;
         this.restoreEventState(saveMark);
       }
     }
-    this.parseTableName();
+    if (!this.parseTableName()) { return false; }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('QualifiedTableRef', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('QualifiedTableRef', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseIfExists() {
     const __memoStart = this.position;
     const __memoKey = 'IfExists@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12356,49 +13275,50 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('IfExists', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_IF');
-    this.consume('KW_EXISTS');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseIfExistsBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('IfExists', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('IfExists', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('IfExists', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('IfExists', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseIfExistsBody() {
+    if (!this.consume('KW_IF')) { return false; }
+    if (!this.consume('KW_EXISTS')) { return false; }
+
+    return true;
   }
   parseIfNotExists() {
     const __memoStart = this.position;
     const __memoKey = 'IfNotExists@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12407,50 +13327,51 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('IfNotExists', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('KW_IF');
-    this.consume('KW_NOT');
-    this.consume('KW_EXISTS');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseIfNotExistsBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('IfNotExists', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('IfNotExists', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('IfNotExists', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('IfNotExists', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseIfNotExistsBody() {
+    if (!this.consume('KW_IF')) { return false; }
+    if (!this.consume('KW_NOT')) { return false; }
+    if (!this.consume('KW_EXISTS')) { return false; }
+
+    return true;
   }
   parseName() {
     const __memoStart = this.position;
     const __memoKey = 'Name@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12459,48 +13380,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('Name', this.position);
     }
-    let __ok = false;
-    try {
-    this.consume('Identifier');
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('Name', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('Name', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('Name', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('Name', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseNameBody() {
+    if (!this.consume('Identifier')) { return false; }
+
+    return true;
   }
   parseSchemaName() {
     const __memoStart = this.position;
     const __memoKey = 'SchemaName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12509,48 +13431,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SchemaName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseSchemaNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SchemaName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SchemaName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SchemaName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SchemaName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSchemaNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseTableName() {
     const __memoStart = this.position;
     const __memoKey = 'TableName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12559,48 +13482,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseTableNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseTableOrIndexName() {
     const __memoStart = this.position;
     const __memoKey = 'TableOrIndexName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12609,48 +13533,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableOrIndexName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseTableOrIndexNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableOrIndexName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableOrIndexName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableOrIndexName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableOrIndexName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableOrIndexNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseIndexName() {
     const __memoStart = this.position;
     const __memoKey = 'IndexName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12659,48 +13584,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('IndexName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseIndexNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('IndexName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('IndexName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('IndexName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('IndexName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseIndexNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseViewName() {
     const __memoStart = this.position;
     const __memoKey = 'ViewName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12709,48 +13635,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ViewName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseViewNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ViewName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ViewName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ViewName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ViewName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseViewNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseTriggerName() {
     const __memoStart = this.position;
     const __memoKey = 'TriggerName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12759,48 +13686,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TriggerName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseTriggerNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TriggerName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TriggerName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TriggerName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TriggerName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTriggerNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseColumnName() {
     const __memoStart = this.position;
     const __memoKey = 'ColumnName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12809,48 +13737,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ColumnName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseColumnNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ColumnName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ColumnName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ColumnName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ColumnName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseColumnNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseColumnAlias() {
     const __memoStart = this.position;
     const __memoKey = 'ColumnAlias@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12859,72 +13788,75 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ColumnAlias', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseColumnAliasBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ColumnAlias', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ColumnAlias', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseColumnAliasBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseName();
+      let _ok_1 = true;
+    if (!this.parseName()) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('StringLiteral');
+      let _ok_2 = true;
+    if (!this.consume('StringLiteral')) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ColumnAlias', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ColumnAlias', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
   parseTableAlias() {
     const __memoStart = this.position;
     const __memoKey = 'TableAlias@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12933,48 +13865,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableAlias', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseTableAliasBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableAlias', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableAlias', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableAlias', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableAlias', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableAliasBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseConstraintName() {
     const __memoStart = this.position;
     const __memoKey = 'ConstraintName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -12983,48 +13916,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ConstraintName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseConstraintNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ConstraintName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ConstraintName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ConstraintName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ConstraintName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseConstraintNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseCollationName() {
     const __memoStart = this.position;
     const __memoKey = 'CollationName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13033,48 +13967,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('CollationName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseCollationNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('CollationName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('CollationName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('CollationName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('CollationName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseCollationNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseForeignTable() {
     const __memoStart = this.position;
     const __memoKey = 'ForeignTable@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13083,48 +14018,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ForeignTable', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseForeignTableBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ForeignTable', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ForeignTable', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ForeignTable', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ForeignTable', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseForeignTableBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseSavepointName() {
     const __memoStart = this.position;
     const __memoKey = 'SavepointName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13133,48 +14069,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('SavepointName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseSavepointNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('SavepointName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('SavepointName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('SavepointName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('SavepointName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseSavepointNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parsePragmaName() {
     const __memoStart = this.position;
     const __memoKey = 'PragmaName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13183,48 +14120,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('PragmaName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parsePragmaNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('PragmaName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('PragmaName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('PragmaName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('PragmaName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parsePragmaNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseModuleName() {
     const __memoStart = this.position;
     const __memoKey = 'ModuleName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13233,48 +14171,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('ModuleName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseModuleNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('ModuleName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('ModuleName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('ModuleName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('ModuleName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseModuleNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseTableFunctionName() {
     const __memoStart = this.position;
     const __memoKey = 'TableFunctionName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13283,48 +14222,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('TableFunctionName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseTableFunctionNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('TableFunctionName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('TableFunctionName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('TableFunctionName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('TableFunctionName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseTableFunctionNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseFunctionName() {
     const __memoStart = this.position;
     const __memoKey = 'FunctionName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13333,48 +14273,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('FunctionName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseFunctionNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('FunctionName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('FunctionName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('FunctionName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('FunctionName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFunctionNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseWindowName() {
     const __memoStart = this.position;
     const __memoKey = 'WindowName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13383,48 +14324,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('WindowName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseWindowNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('WindowName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('WindowName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('WindowName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('WindowName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseWindowNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseBaseWindowName() {
     const __memoStart = this.position;
     const __memoKey = 'BaseWindowName@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13433,48 +14375,49 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('BaseWindowName', this.position);
     }
-    let __ok = false;
-    try {
-    this.parseName();
-
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
+    const __ok = this._parseBaseWindowNameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
       }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('BaseWindowName', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('BaseWindowName', this.position);
-        }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('BaseWindowName', this.position);
       }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('BaseWindowName', this.position);
       }
     }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseBaseWindowNameBody() {
+    if (!this.parseName()) { return false; }
+
+    return true;
   }
   parseFilename() {
     const __memoStart = this.position;
     const __memoKey = 'Filename@' + __memoStart;
     if (this.failureMemo.has(__memoKey)) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
     if (this._canMemoSuccess) {
       const __memoHit = this.successMemo.get(__memoKey);
@@ -13483,66 +14426,69 @@ class Parser {
         if (this.eventHandler && __memoHit.node) {
           this.eventHandler.appendNode(__memoHit.node);
         }
-        return;
+        return true;
       }
     }
     if (this.eventHandler && typeof this.eventHandler.startNonterminal === 'function') {
       this.eventHandler.startNonterminal('Filename', this.position);
     }
-    let __ok = false;
-    try {
+    const __ok = this._parseFilenameBody();
+    if (!__ok) {
+      if (this.failureMemo.size > 200000) {
+        this.failureMemo.clear();
+      }
+      this.failureMemo.add(__memoKey);
+    }
+    if (this.eventHandler) {
+      if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
+        this.eventHandler.endNonterminal('Filename', this.position);
+      }
+      if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
+        this.eventHandler.abortNonterminal('Filename', this.position);
+      }
+    }
+    if (__ok && this._canMemoSuccess) {
+      if (this.successMemo.size > 200000) {
+        this.successMemo.clear();
+      }
+      this.successMemo.set(__memoKey, {
+        endPos: this.position,
+        node: this.eventHandler ? this.eventHandler.lastClosedNode : null
+      });
+    }
+    return __ok;
+  }
+
+  _parseFilenameBody() {
     const _ruleStart = this.position;
     let _matched = false;
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.consume('StringLiteral');
+      let _ok_1 = true;
+    if (!this.consume('StringLiteral')) { _ok_1 = false; }
+      if (_ok_1) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
       const _ruleMark = this.markEventState();
-      try {
-    this.parseName();
+      let _ok_2 = true;
+    if (!this.parseName()) { _ok_2 = false; }
+      if (_ok_2) {
         _matched = true;
-      } catch (e) {
+      } else {
         this.position = _ruleStart;
         this.restoreEventState(_ruleMark);
       }
     }
     if (!_matched) {
-      throw __BACKTRACK_ERROR;
+      return false;
     }
 
-      __ok = true;
-    } finally {
-      if (!__ok) {
-        if (this.failureMemo.size > 200000) {
-          this.failureMemo.clear();
-        }
-        this.failureMemo.add(__memoKey);
-      }
-      if (this.eventHandler) {
-        if (__ok && typeof this.eventHandler.endNonterminal === 'function') {
-          this.eventHandler.endNonterminal('Filename', this.position);
-        }
-        if (!__ok && typeof this.eventHandler.abortNonterminal === 'function') {
-          this.eventHandler.abortNonterminal('Filename', this.position);
-        }
-      }
-      if (__ok && this._canMemoSuccess) {
-        if (this.successMemo.size > 200000) {
-          this.successMemo.clear();
-        }
-        this.successMemo.set(__memoKey, {
-          endPos: this.position,
-          node: this.eventHandler ? this.eventHandler.lastClosedNode : null
-        });
-      }
-    }
+    return true;
   }
 }
 
