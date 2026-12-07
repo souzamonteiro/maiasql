@@ -482,6 +482,7 @@ class Lexer {
       const candidates = [];
       const remainingLen = len - pos;
       let windowSize = remainingLen < 4096 ? remainingLen : 4096;
+      let lockWindow = false;
       const startCh = input[pos];
       if (startCh === '"' || startCh === "'" || startCh === String.fromCharCode(96)) {
         let j = pos + 1;
@@ -504,9 +505,9 @@ class Lexer {
       } else if (startCh === '/') {
         if (input[pos + 1] === '*') {
           const closeComment = input.indexOf('*/', pos + 2);
-          const needed = closeComment >= 0 ? (closeComment + 2 - pos) : remainingLen;
-          if (needed > windowSize) {
-            windowSize = needed < remainingLen ? needed : remainingLen;
+          if (closeComment >= 0) {
+            windowSize = closeComment + 2 - pos;
+            lockWindow = true;
           }
         } else if (input[pos + 1] !== '/') {
           const nlPos = input.indexOf('\n', pos + 1);
@@ -514,6 +515,12 @@ class Lexer {
           if (needed > windowSize) {
             windowSize = needed < remainingLen ? needed : remainingLen;
           }
+        }
+      } else if (this._hasParenComment && startCh === '(' && input[pos + 1] === ';') {
+        const closeComment = input.indexOf(';)', pos + 2);
+        if (closeComment >= 0) {
+          windowSize = closeComment + 2 - pos;
+          lockWindow = true;
         }
       }
 
@@ -545,7 +552,7 @@ class Lexer {
             }
             const regex = pattern.regex;
             let match = remainingInput.match(regex);
-            while (match && match.index === 0 && match[0].length === windowSize && pos + windowSize < len) {
+            while (!lockWindow && match && match.index === 0 && match[0].length === windowSize && pos + windowSize < len) {
               const nextWindowSize = windowSize * 2;
               windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
               remainingInput = input.slice(pos, pos + windowSize);
