@@ -6,6 +6,10 @@ class Lexer {
     this.charClassDepth = 0;
     this.templateDepth = 0;
     this.templateBraceDepthStack = [];
+    this._bucketsReady = false;
+    this._firstCharBuckets = null;
+    this._pureWsMask = 0;
+    this._hasParenComment = false;
     this.tokenPatterns = [    { type: 'TOKEN__3B_', regex: /^;/ },    { type: 'TOKEN__2E_', regex: /^\./ },    { type: 'TOKEN__3D_', regex: /^=/ },    { type: 'TOKEN__28_', regex: /^\(/ },    { type: 'TOKEN__29_', regex: /^\)/ },    { type: 'TOKEN__2C_', regex: /^,/ },    { type: 'TOKEN__2B_', regex: /^\+/ },    { type: 'TOKEN__2D_', regex: /^-/ },    { type: 'TOKEN__2A_', regex: /^\*/ },    { type: 'TOKEN__2F_', regex: /^\// },    { type: 'TOKEN__25_', regex: /^%/ },    { type: 'TOKEN__3C_', regex: /^</ },    { type: 'TOKEN__3E_', regex: /^>/ },    { type: 'TOKEN__3C__3D_', regex: /^<=/ },    { type: 'TOKEN__3E__3D_', regex: /^>=/ },    { type: 'TOKEN__3C__3E_', regex: /^<>/ },    { type: 'TOKEN__21__3D_', regex: /^!=/ },    { type: 'TOKEN__7C__7C_', regex: /^\|\|/ },    { type: 'TOKEN__3A_', regex: /^:/ },    { type: 'TOKEN__40_', regex: /^@/ },    { type: 'TOKEN__24_', regex: /^\$/ },    { type: 'TOKEN__3D__3D_', regex: /^==/ },    { type: 'TOKEN__26_', regex: /^&/ },    { type: 'TOKEN__7C_', regex: /^\|/ },    { type: 'TOKEN__3C__3C_', regex: /^<</ },    { type: 'TOKEN__3E__3E_', regex: /^>>/ },    { type: 'TOKEN__2D__3E_', regex: /^->/ },    { type: 'TOKEN__2D__3E__3E_', regex: /^->>/ },    { type: 'TOKEN__7E_', regex: /^~/ },    { type: 'KW_SELECT', regex: /^[sS][eE][lL][eE][cC][tT]/ },    { type: 'KW_FROM', regex: /^[fF][rR][oO][mM]/ },    { type: 'KW_WHERE', regex: /^[wW][hH][eE][rR][eE]/ },    { type: 'KW_GROUP', regex: /^[gG][rR][oO][uU][pP]/ },    { type: 'KW_HAVING', regex: /^[hH][aA][vV][iI][nN][gG]/ },    { type: 'KW_ORDER', regex: /^[oO][rR][dD][eE][rR]/ },    { type: 'KW_BY', regex: /^[bB][yY]/ },    { type: 'KW_LIMIT', regex: /^[lL][iI][mM][iI][tT]/ },    { type: 'KW_OFFSET', regex: /^[oO][fF][fF][sS][eE][tT]/ },    { type: 'KW_DISTINCT', regex: /^[dD][iI][sS][tT][iI][nN][cC][tT]/ },    { type: 'KW_ALL', regex: /^[aA][lL][lL]/ },    { type: 'KW_AS', regex: /^[aA][sS]/ },    { type: 'KW_WINDOW', regex: /^[wW][iI][nN][dD][oO][wW]/ },    { type: 'KW_PARTITION', regex: /^[pP][aA][rR][tT][iI][tT][iI][oO][nN]/ },    { type: 'KW_OVER', regex: /^[oO][vV][eE][rR]/ },    { type: 'KW_FILTER', regex: /^[fF][iI][lL][tT][eE][rR]/ },    { type: 'KW_JOIN', regex: /^[jJ][oO][iI][nN]/ },    { type: 'KW_INNER', regex: /^[iI][nN][nN][eE][rR]/ },    { type: 'KW_LEFT', regex: /^[lL][eE][fF][tT]/ },    { type: 'KW_RIGHT', regex: /^[rR][iI][gG][hH][tT]/ },    { type: 'KW_FULL', regex: /^[fF][uU][lL][lL]/ },    { type: 'KW_OUTER', regex: /^[oO][uU][tT][eE][rR]/ },    { type: 'KW_CROSS', regex: /^[cC][rR][oO][sS][sS]/ },    { type: 'KW_NATURAL', regex: /^[nN][aA][tT][uU][rR][aA][lL]/ },    { type: 'KW_ON', regex: /^[oO][nN]/ },    { type: 'KW_USING', regex: /^[uU][sS][iI][nN][gG]/ },    { type: 'KW_INSERT', regex: /^[iI][nN][sS][eE][rR][tT]/ },    { type: 'KW_INTO', regex: /^[iI][nN][tT][oO]/ },    { type: 'KW_VALUES', regex: /^[vV][aA][lL][uU][eE][sS]/ },    { type: 'KW_UPDATE', regex: /^[uU][pP][dD][aA][tT][eE]/ },    { type: 'KW_SET', regex: /^[sS][eE][tT]/ },    { type: 'KW_DELETE', regex: /^[dD][eE][lL][eE][tT][eE]/ },    { type: 'KW_REPLACE', regex: /^[rR][eE][pP][lL][aA][cC][eE]/ },    { type: 'KW_RETURNING', regex: /^[rR][eE][tT][uU][rR][nN][iI][nN][gG]/ },    { type: 'KW_DO', regex: /^[dD][oO]/ },    { type: 'KW_NOTHING', regex: /^[nN][oO][tT][hH][iI][nN][gG]/ },    { type: 'KW_CONFLICT', regex: /^[cC][oO][nN][fF][lL][iI][cC][tT]/ },    { type: 'KW_CREATE', regex: /^[cC][rR][eE][aA][tT][eE]/ },    { type: 'KW_ALTER', regex: /^[aA][lL][tT][eE][rR]/ },    { type: 'KW_DROP', regex: /^[dD][rR][oO][pP]/ },    { type: 'KW_TABLE', regex: /^[tT][aA][bB][lL][eE]/ },    { type: 'KW_INDEX', regex: /^[iI][nN][dD][eE][xX]/ },    { type: 'KW_VIEW', regex: /^[vV][iI][eE][wW]/ },    { type: 'KW_TRIGGER', regex: /^[tT][rR][iI][gG][gG][eE][rR]/ },    { type: 'KW_VIRTUAL', regex: /^[vV][iI][rR][tT][uU][aA][lL]/ },    { type: 'KW_TEMP', regex: /^[tT][eE][mM][pP]/ },    { type: 'KW_TEMPORARY', regex: /^[tT][eE][mM][pP][oO][rR][aA][rR][yY]/ },    { type: 'KW_RENAME', regex: /^[rR][eE][nN][aA][mM][eE]/ },    { type: 'KW_COLUMN', regex: /^[cC][oO][lL][uU][mM][nN]/ },    { type: 'KW_ADD', regex: /^[aA][dD][dD]/ },    { type: 'KW_PRIMARY', regex: /^[pP][rR][iI][mM][aA][rR][yY]/ },    { type: 'KW_KEY', regex: /^[kK][eE][yY]/ },    { type: 'KW_UNIQUE', regex: /^[uU][nN][iI][qQ][uU][eE]/ },    { type: 'KW_CHECK', regex: /^[cC][hH][eE][cC][kK]/ },    { type: 'KW_DEFAULT', regex: /^[dD][eE][fF][aA][uU][lL][tT]/ },    { type: 'KW_COLLATE', regex: /^[cC][oO][lL][lL][aA][tT][eE]/ },    { type: 'KW_REFERENCES', regex: /^[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]/ },    { type: 'KW_FOREIGN', regex: /^[fF][oO][rR][eE][iI][gG][nN]/ },    { type: 'KW_AUTOINCREMENT', regex: /^[aA][uU][tT][oO][iI][nN][cC][rR][eE][mM][eE][nN][tT]/ },    { type: 'KW_CONSTRAINT', regex: /^[cC][oO][nN][sS][tT][rR][aA][iI][nN][tT]/ },    { type: 'KW_DEFERRABLE', regex: /^[dD][eE][fF][eE][rR][rR][aA][bB][lL][eE]/ },    { type: 'KW_INITIALLY', regex: /^[iI][nN][iI][tT][iI][aA][lL][lL][yY]/ },    { type: 'KW_DEFERRED', regex: /^[dD][eE][fF][eE][rR][rR][eE][dD]/ },    { type: 'KW_IMMEDIATE', regex: /^[iI][mM][mM][eE][dD][iI][aA][tT][eE]/ },    { type: 'KW_CASCADE', regex: /^[cC][aA][sS][cC][aA][dD][eE]/ },    { type: 'KW_RESTRICT', regex: /^[rR][eE][sS][tT][rR][iI][cC][tT]/ },    { type: 'KW_ACTION', regex: /^[aA][cC][tT][iI][oO][nN]/ },    { type: 'KW_GENERATED', regex: /^[gG][eE][nN][eE][rR][aA][tT][eE][dD]/ },    { type: 'KW_ALWAYS', regex: /^[aA][lL][wW][aA][yY][sS]/ },    { type: 'KW_STORED', regex: /^[sS][tT][oO][rR][eE][dD]/ },    { type: 'KW_STRICT', regex: /^[sS][tT][rR][iI][cC][tT]/ },    { type: 'KW_WITHOUT', regex: /^[wW][iI][tT][hH][oO][uU][tT]/ },    { type: 'KW_ROWID', regex: /^[rR][oO][wW][iI][dD]/ },    { type: 'KW_AND', regex: /^[aA][nN][dD]/ },    { type: 'KW_OR', regex: /^[oO][rR]/ },    { type: 'KW_NOT', regex: /^[nN][oO][tT]/ },    { type: 'KW_IS', regex: /^[iI][sS]/ },    { type: 'KW_NULL', regex: /^[nN][uU][lL][lL]/ },    { type: 'KW_ISNULL', regex: /^[iI][sS][nN][uU][lL][lL]/ },    { type: 'KW_NOTNULL', regex: /^[nN][oO][tT][nN][uU][lL][lL]/ },    { type: 'KW_BETWEEN', regex: /^[bB][eE][tT][wW][eE][eE][nN]/ },    { type: 'KW_IN', regex: /^[iI][nN]/ },    { type: 'KW_LIKE', regex: /^[lL][iI][kK][eE]/ },    { type: 'KW_GLOB', regex: /^[gG][lL][oO][bB]/ },    { type: 'KW_REGEXP', regex: /^[rR][eE][gG][eE][xX][pP]/ },    { type: 'KW_MATCH', regex: /^[mM][aA][tT][cC][hH]/ },    { type: 'KW_ESCAPE', regex: /^[eE][sS][cC][aA][pP][eE]/ },    { type: 'KW_EXISTS', regex: /^[eE][xX][iI][sS][tT][sS]/ },    { type: 'KW_TRUE', regex: /^[tT][rR][uU][eE]/ },    { type: 'KW_FALSE', regex: /^[fF][aA][lL][sS][eE]/ },    { type: 'KW_ANY', regex: /^[aA][nN][yY]/ },    { type: 'KW_SOME', regex: /^[sS][oO][mM][eE]/ },    { type: 'KW_CASE', regex: /^[cC][aA][sS][eE]/ },    { type: 'KW_WHEN', regex: /^[wW][hH][eE][nN]/ },    { type: 'KW_THEN', regex: /^[tT][hH][eE][nN]/ },    { type: 'KW_ELSE', regex: /^[eE][lL][sS][eE]/ },    { type: 'KW_END', regex: /^[eE][nN][dD]/ },    { type: 'KW_CAST', regex: /^[cC][aA][sS][tT]/ },    { type: 'KW_RAISE', regex: /^[rR][aA][iI][sS][eE]/ },    { type: 'KW_CURRENT_DATE', regex: /^[cC][uU][rR][rR][eE][nN][tT]_[dD][aA][tT][eE]/ },    { type: 'KW_CURRENT_TIME', regex: /^[cC][uU][rR][rR][eE][nN][tT]_[tT][iI][mM][eE]/ },    { type: 'KW_CURRENT_TIMESTAMP', regex: /^[cC][uU][rR][rR][eE][nN][tT]_[tT][iI][mM][eE][sS][tT][aA][mM][pP]/ },    { type: 'KW_BEGIN', regex: /^[bB][eE][gG][iI][nN]/ },    { type: 'KW_COMMIT', regex: /^[cC][oO][mM][mM][iI][tT]/ },    { type: 'KW_ROLLBACK', regex: /^[rR][oO][lL][lL][bB][aA][cC][kK]/ },    { type: 'KW_SAVEPOINT', regex: /^[sS][aA][vV][eE][pP][oO][iI][nN][tT]/ },    { type: 'KW_RELEASE', regex: /^[rR][eE][lL][eE][aA][sS][eE]/ },    { type: 'KW_TRANSACTION', regex: /^[tT][rR][aA][nN][sS][aA][cC][tT][iI][oO][nN]/ },    { type: 'KW_EXCLUSIVE', regex: /^[eE][xX][cC][lL][uU][sS][iI][vV][eE]/ },    { type: 'KW_PRAGMA', regex: /^[pP][rR][aA][gG][mM][aA]/ },    { type: 'KW_VACUUM', regex: /^[vV][aA][cC][uU][uU][mM]/ },    { type: 'KW_ANALYZE', regex: /^[aA][nN][aA][lL][yY][zZ][eE]/ },    { type: 'KW_REINDEX', regex: /^[rR][eE][iI][nN][dD][eE][xX]/ },    { type: 'KW_ATTACH', regex: /^[aA][tT][tT][aA][cC][hH]/ },    { type: 'KW_DETACH', regex: /^[dD][eE][tT][aA][cC][hH]/ },    { type: 'KW_DATABASE', regex: /^[dD][aA][tT][aA][bB][aA][sS][eE]/ },    { type: 'KW_EXPLAIN', regex: /^[eE][xX][pP][lL][aA][iI][nN]/ },    { type: 'KW_QUERY', regex: /^[qQ][uU][eE][rR][yY]/ },    { type: 'KW_PLAN', regex: /^[pP][lL][aA][nN]/ },    { type: 'KW_ROWS', regex: /^[rR][oO][wW][sS]/ },    { type: 'KW_RANGE', regex: /^[rR][aA][nN][gG][eE]/ },    { type: 'KW_GROUPS', regex: /^[gG][rR][oO][uU][pP][sS]/ },    { type: 'KW_UNBOUNDED', regex: /^[uU][nN][bB][oO][uU][nN][dD][eE][dD]/ },    { type: 'KW_PRECEDING', regex: /^[pP][rR][eE][cC][eE][dD][iI][nN][gG]/ },    { type: 'KW_FOLLOWING', regex: /^[fF][oO][lL][lL][oO][wW][iI][nN][gG]/ },    { type: 'KW_CURRENT', regex: /^[cC][uU][rR][rR][eE][nN][tT]/ },    { type: 'KW_ROW', regex: /^[rR][oO][wW]/ },    { type: 'KW_EXCLUDE', regex: /^[eE][xX][cC][lL][uU][dD][eE]/ },    { type: 'KW_NO', regex: /^[nN][oO]/ },    { type: 'KW_OTHERS', regex: /^[oO][tT][hH][eE][rR][sS]/ },    { type: 'KW_TIES', regex: /^[tT][iI][eE][sS]/ },    { type: 'KW_FIRST', regex: /^[fF][iI][rR][sS][tT]/ },    { type: 'KW_LAST', regex: /^[lL][aA][sS][tT]/ },    { type: 'KW_NULLS', regex: /^[nN][uU][lL][lL][sS]/ },    { type: 'KW_ABORT', regex: /^[aA][bB][oO][rR][tT]/ },    { type: 'KW_AFTER', regex: /^[aA][fF][tT][eE][rR]/ },    { type: 'KW_ASC', regex: /^[aA][sS][cC]/ },    { type: 'KW_BEFORE', regex: /^[bB][eE][fF][oO][rR][eE]/ },    { type: 'KW_BIG', regex: /^[bB][iI][gG]/ },    { type: 'KW_BIGINT', regex: /^[bB][iI][gG][iI][nN][tT]/ },    { type: 'KW_BINARY', regex: /^[bB][iI][nN][aA][rR][yY]/ },    { type: 'KW_BIT', regex: /^[bB][iI][tT]/ },    { type: 'KW_BLOB', regex: /^[bB][lL][oO][bB]/ },    { type: 'KW_BOOLEAN', regex: /^[bB][oO][oO][lL][eE][aA][nN]/ },    { type: 'KW_CHAR', regex: /^[cC][hH][aA][rR]/ },    { type: 'KW_CHARACTER', regex: /^[cC][hH][aA][rR][aA][cC][tT][eE][rR]/ },    { type: 'KW_CLOB', regex: /^[cC][lL][oO][bB]/ },    { type: 'KW_DATE', regex: /^[dD][aA][tT][eE]/ },    { type: 'KW_DATETIME', regex: /^[dD][aA][tT][eE][tT][iI][mM][eE]/ },    { type: 'KW_DECIMAL', regex: /^[dD][eE][cC][iI][mM][aA][lL]/ },    { type: 'KW_DESC', regex: /^[dD][eE][sS][cC]/ },    { type: 'KW_DOUBLE', regex: /^[dD][oO][uU][bB][lL][eE]/ },    { type: 'KW_EACH', regex: /^[eE][aA][cC][hH]/ },    { type: 'KW_EXCEPT', regex: /^[eE][xX][cC][eE][pP][tT]/ },    { type: 'KW_FAIL', regex: /^[fF][aA][iI][lL]/ },    { type: 'KW_FLOAT', regex: /^[fF][lL][oO][aA][tT]/ },    { type: 'KW_FOR', regex: /^[fF][oO][rR]/ },    { type: 'KW_IF', regex: /^[iI][fF]/ },    { type: 'KW_IGNORE', regex: /^[iI][gG][nN][oO][rR][eE]/ },    { type: 'KW_INDEXED', regex: /^[iI][nN][dD][eE][xX][eE][dD]/ },    { type: 'KW_INSTEAD', regex: /^[iI][nN][sS][tT][eE][aA][dD]/ },    { type: 'KW_INT', regex: /^[iI][nN][tT]/ },    { type: 'KW_INTEGER', regex: /^[iI][nN][tT][eE][gG][eE][rR]/ },    { type: 'KW_INTERSECT', regex: /^[iI][nN][tT][eE][rR][sS][eE][cC][tT]/ },    { type: 'KW_MATERIALIZED', regex: /^[mM][aA][tT][eE][rR][iI][aA][lL][iI][zZ][eE][dD]/ },    { type: 'KW_MEDIUMINT', regex: /^[mM][eE][dD][iI][uU][mM][iI][nN][tT]/ },    { type: 'KW_NATIONAL', regex: /^[nN][aA][tT][iI][oO][nN][aA][lL]/ },    { type: 'KW_NATIVE', regex: /^[nN][aA][tT][iI][vV][eE]/ },    { type: 'KW_NCHAR', regex: /^[nN][cC][hH][aA][rR]/ },    { type: 'KW_NUMERIC', regex: /^[nN][uU][mM][eE][rR][iI][cC]/ },    { type: 'KW_NVARCHAR', regex: /^[nN][vV][aA][rR][cC][hH][aA][rR]/ },    { type: 'KW_OF', regex: /^[oO][fF]/ },    { type: 'KW_OFF', regex: /^[oO][fF][fF]/ },    { type: 'KW_PRECISION', regex: /^[pP][rR][eE][cC][iI][sS][iI][oO][nN]/ },    { type: 'KW_REAL', regex: /^[rR][eE][aA][lL]/ },    { type: 'KW_RECURSIVE', regex: /^[rR][eE][cC][uU][rR][sS][iI][vV][eE]/ },    { type: 'KW_SMALLINT', regex: /^[sS][mM][aA][lL][lL][iI][nN][tT]/ },    { type: 'KW_TEXT', regex: /^[tT][eE][xX][tT]/ },    { type: 'KW_TIME', regex: /^[tT][iI][mM][eE]/ },    { type: 'KW_TIMESTAMP', regex: /^[tT][iI][mM][eE][sS][tT][aA][mM][pP]/ },    { type: 'KW_TINYINT', regex: /^[tT][iI][nN][yY][iI][nN][tT]/ },    { type: 'KW_TO', regex: /^[tT][oO]/ },    { type: 'KW_UNION', regex: /^[uU][nN][iI][oO][nN]/ },    { type: 'KW_UNSIGNED', regex: /^[uU][nN][sS][iI][gG][nN][eE][dD]/ },    { type: 'KW_VARBINARY', regex: /^[vV][aA][rR][bB][iI][nN][aA][rR][yY]/ },    { type: 'KW_VARCHAR', regex: /^[vV][aA][rR][cC][hH][aA][rR]/ },    { type: 'KW_VARYING', regex: /^[vV][aA][rR][yY][iI][nN][gG]/ },    { type: 'KW_WITH', regex: /^[wW][iI][tT][hH]/ },    { type: 'KW_YES', regex: /^[yY][eE][sS]/ },    { type: 'skip', regex: /^(?:(?:(?:[\u0009\u000a\u000d ])+|--(?:(?:\u0009|[\u0020-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff])))*(?:(?:\u000a|\u000d|\u000d\u000a)|(?![\s\S]))|\/\*(?:(?:(?:[^*])|(?:\*(?:[^/]))))*\*\/))+/, skip: true },    { type: 'Identifier', regex: /^(?:(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))(?:(?:(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))|[0-9]|\$))*|"(?:(?:""|(?:[^"])))*"|\[(?:[^\]])*\]|`(?:(?:``|(?:[^`])))*`)/ },    { type: 'StringLiteral', regex: /^'(?:(?:''|(?:[^'])))*'/ },    { type: 'BlobLiteral', regex: /^(?:X|x)'(?:[0-9A-Fa-f])*'/ },    { type: 'NumericLiteral', regex: /^(?:0(?:X|x)(?:[0-9A-Fa-f])+|(?:(?:[0-9])+(?:(?:\.(?:[0-9])*))?(?:(?:E|e)(?:(?:\+|-))?(?:[0-9])+)?|\.(?:[0-9])+(?:(?:E|e)(?:(?:\+|-))?(?:[0-9])+)?))/ },    { type: 'BindParameter', regex: /^(?:\?|\?(?:[0-9])+|(?::|@|\$)(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))(?:(?:(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))|[0-9]|\$))*|\$(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))(?:(?:(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))|[0-9]|\$))*::(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))(?:(?:(?:[A-Z]|[a-z]|_|[\u0080-\ud7ff]|[\ue000-\ufffd]|(?:[\ud800][\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|[\udbff][\udc00-\udfff]))|[0-9]|\$))*(?:(?:\((?:[^)])*\)))?)/ },    ];
   }
 
@@ -70,152 +74,607 @@ class Lexer {
     }
   }
   
-  tokenize() {
-    while (this.position < this.input.length) {
-      let bestPattern = null;
-      let bestMatch = null;
-      const candidates = [];
-      const remainingLen = this.input.length - this.position;
-      let windowSize = remainingLen < 4096 ? remainingLen : 4096;
-      if (this.input[this.position] === '/' && this.input[this.position + 1] === '*') {
-        const closeComment = this.input.indexOf('*/', this.position + 2);
-        const needed = closeComment >= 0 ? (closeComment + 2 - this.position) : remainingLen;
-        if (needed > windowSize) {
-          windowSize = needed < remainingLen ? needed : remainingLen;
+  _isHexDigit(code) {
+    return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+  }
+
+  _hexVal(code) {
+    if (code >= 48 && code <= 57) return code - 48;
+    if (code >= 65 && code <= 70) return code - 55;
+    return code - 87;
+  }
+
+  _pushCaseCode(arr, code, ignoreCase) {
+    if (code >= 0 && code < 128) {
+      arr.push(code);
+      if (ignoreCase) {
+        if (code >= 65 && code <= 90) arr.push(code + 32);
+        else if (code >= 97 && code <= 122) arr.push(code - 32);
+      }
+    }
+  }
+
+  _extractLiteral(src, ignoreCase) {
+    if (ignoreCase || !src || src.charCodeAt(0) !== 94) return '';
+    let out = '';
+    let i = 1;
+    const len = src.length;
+    while (i < len) {
+      const c = src.charCodeAt(i);
+      let ch = '';
+      if (c === 92) {
+        i++;
+        if (i >= len) return '';
+        const esc = src.charCodeAt(i);
+        if (esc === 110) ch = String.fromCharCode(10);
+        else if (esc === 114) ch = String.fromCharCode(13);
+        else if (esc === 116) ch = String.fromCharCode(9);
+        else if (esc === 102) ch = String.fromCharCode(12);
+        else if (esc === 118) ch = String.fromCharCode(11);
+        else if (esc === 120) {
+          if (i + 2 >= len || !this._isHexDigit(src.charCodeAt(i + 1)) || !this._isHexDigit(src.charCodeAt(i + 2))) return '';
+          ch = String.fromCharCode((this._hexVal(src.charCodeAt(i + 1)) << 4) | this._hexVal(src.charCodeAt(i + 2)));
+          i += 2;
+        } else if (esc === 117) {
+          if (i + 4 >= len || src.charCodeAt(i + 1) === 123) return '';
+          let u = 0;
+          for (let k = 1; k <= 4; k++) {
+            const hc = src.charCodeAt(i + k);
+            if (!this._isHexDigit(hc)) return '';
+            u = (u << 4) | this._hexVal(hc);
+          }
+          ch = String.fromCharCode(u);
+          i += 4;
+        } else if (
+          esc === 100 || esc === 68 || esc === 119 || esc === 87 ||
+          esc === 115 || esc === 83 || esc === 98 || esc === 66 ||
+          esc === 112 || esc === 80 || esc === 107 || esc === 99 ||
+          (esc >= 48 && esc <= 57)
+        ) {
+          return '';
+        } else {
+          ch = String.fromCharCode(esc);
+        }
+        i++;
+      } else if (
+        c === 46 || c === 42 || c === 43 || c === 63 ||
+        c === 91 || c === 93 || c === 40 || c === 41 ||
+        c === 123 || c === 125 || c === 124 || c === 94 || c === 36
+      ) {
+        return '';
+      } else {
+        ch = String.fromCharCode(c);
+        i++;
+      }
+      if (i < len) {
+        const next = src.charCodeAt(i);
+        if (next === 63 || next === 42 || next === 43 || next === 123) return '';
+      }
+      out += ch;
+    }
+    return out;
+  }
+
+  _analyzeLeadingChars(src, ignoreCase) {
+    if (!src || src.length < 2 || src.charCodeAt(0) !== 94) return null;
+    const len = src.length;
+    let parenDepth = 0;
+    let inBracket = false;
+    let k = 1;
+    while (k < len) {
+      const kc = src.charCodeAt(k);
+      if (kc === 92) {
+        k += 2;
+        continue;
+      }
+      if (inBracket) {
+        if (kc === 93) inBracket = false;
+      } else {
+        if (kc === 91) inBracket = true;
+        else if (kc === 40) parenDepth++;
+        else if (kc === 41 && parenDepth > 0) parenDepth--;
+        else if (kc === 124 && parenDepth === 0) return null;
+      }
+      k++;
+    }
+
+    const isOptionalAt = (idx) => {
+      if (idx >= len) return false;
+      const nc = src.charCodeAt(idx);
+      if (nc === 63 || nc === 42) return true;
+      if (nc === 123 && idx + 1 < len && src.charCodeAt(idx + 1) === 48) return true;
+      return false;
+    };
+
+    const codes = [];
+    const c1 = src.charCodeAt(1);
+    if (c1 === 91) {
+      if (len < 4 || src.charCodeAt(2) === 94) return null;
+      let j = 2;
+      let closed = false;
+      const items = [];
+      while (j < len) {
+        const jc = src.charCodeAt(j);
+        if (jc === 93) {
+          closed = true;
+          j++;
+          break;
+        }
+        if (jc === 92) {
+          j++;
+          if (j >= len) return null;
+          const esc = src.charCodeAt(j);
+          if (esc === 100) {
+            for (let d = 48; d <= 57; d++) codes.push(d);
+            items.push(-1);
+          } else if (esc === 119) {
+            for (let d = 48; d <= 57; d++) codes.push(d);
+            for (let d = 65; d <= 90; d++) codes.push(d);
+            codes.push(95);
+            for (let d = 97; d <= 122; d++) codes.push(d);
+            items.push(-1);
+          } else if (esc === 115) {
+            codes.push(9); codes.push(10); codes.push(11); codes.push(12); codes.push(13); codes.push(32);
+            items.push(-1);
+          } else if (esc === 110) { items.push(10); }
+          else if (esc === 114) { items.push(13); }
+          else if (esc === 116) { items.push(9); }
+          else if (esc === 102) { items.push(12); }
+          else if (esc === 118) { items.push(11); }
+          else if (esc === 120) {
+            if (j + 2 >= len || !this._isHexDigit(src.charCodeAt(j + 1)) || !this._isHexDigit(src.charCodeAt(j + 2))) return null;
+            items.push((this._hexVal(src.charCodeAt(j + 1)) << 4) | this._hexVal(src.charCodeAt(j + 2)));
+            j += 2;
+          } else if (esc === 117) {
+            if (j + 4 >= len || src.charCodeAt(j + 1) === 123) return null;
+            let u = 0;
+            for (let m = 1; m <= 4; m++) {
+              const hc = src.charCodeAt(j + m);
+              if (!this._isHexDigit(hc)) return null;
+              u = (u << 4) | this._hexVal(hc);
+            }
+            if (u >= 128) return null;
+            items.push(u);
+            j += 4;
+          } else if (esc === 68 || esc === 87 || esc === 83 || esc === 112 || esc === 80) {
+            return null;
+          } else {
+            items.push(esc);
+          }
+          j++;
+        } else {
+          if (jc >= 128) return null;
+          items.push(jc);
+          j++;
+        }
+      }
+      if (!closed || isOptionalAt(j)) return null;
+      let idx = 0;
+      while (idx < items.length) {
+        const cur = items[idx];
+        if (cur === -1) {
+          idx++;
+          continue;
+        }
+        if (idx + 2 < items.length && items[idx + 1] === 45 && items[idx + 2] >= 0) {
+          const endCode = items[idx + 2];
+          for (let r = cur; r <= endCode; r++) {
+            this._pushCaseCode(codes, r, ignoreCase);
+          }
+          idx += 3;
+        } else {
+          this._pushCaseCode(codes, cur, ignoreCase);
+          idx++;
+        }
+      }
+      return codes;
+    }
+
+    if (c1 === 92) {
+      if (len < 3) return null;
+      const esc = src.charCodeAt(2);
+      let nextIdx = 3;
+      if (esc === 115) {
+        if (isOptionalAt(nextIdx)) return null;
+        return [9, 10, 11, 12, 13, 32];
+      }
+      if (esc === 100) {
+        if (isOptionalAt(nextIdx)) return null;
+        for (let d = 48; d <= 57; d++) codes.push(d);
+        return codes;
+      }
+      if (esc === 119) {
+        if (isOptionalAt(nextIdx)) return null;
+        for (let d = 48; d <= 57; d++) codes.push(d);
+        for (let d = 65; d <= 90; d++) codes.push(d);
+        codes.push(95);
+        for (let d = 97; d <= 122; d++) codes.push(d);
+        return codes;
+      }
+      let chCode = -1;
+      if (esc === 110) chCode = 10;
+      else if (esc === 114) chCode = 13;
+      else if (esc === 116) chCode = 9;
+      else if (esc === 102) chCode = 12;
+      else if (esc === 118) chCode = 11;
+      else if (esc === 120) {
+        if (len < 5 || !this._isHexDigit(src.charCodeAt(3)) || !this._isHexDigit(src.charCodeAt(4))) return null;
+        chCode = (this._hexVal(src.charCodeAt(3)) << 4) | this._hexVal(src.charCodeAt(4));
+        nextIdx = 5;
+      } else if (esc === 117) {
+        if (len < 7 || src.charCodeAt(3) === 123) return null;
+        let u = 0;
+        for (let m = 3; m <= 6; m++) {
+          const hc = src.charCodeAt(m);
+          if (!this._isHexDigit(hc)) return null;
+          u = (u << 4) | this._hexVal(hc);
+        }
+        chCode = u;
+        nextIdx = 7;
+      } else if (
+        esc === 83 || esc === 68 || esc === 87 || esc === 98 || esc === 66 ||
+        esc === 112 || esc === 80 || esc === 107 || esc === 99 ||
+        (esc >= 48 && esc <= 57)
+      ) {
+        return null;
+      } else {
+        chCode = esc;
+      }
+      if (chCode < 0 || chCode >= 128 || isOptionalAt(nextIdx)) return null;
+      this._pushCaseCode(codes, chCode, ignoreCase);
+      return codes;
+    }
+
+    if (
+      c1 === 46 || c1 === 40 || c1 === 94 || c1 === 36 ||
+      c1 === 42 || c1 === 43 || c1 === 63 || c1 === 123 || c1 >= 128
+    ) {
+      return null;
+    }
+    if (isOptionalAt(2)) return null;
+    this._pushCaseCode(codes, c1, ignoreCase);
+    return codes;
+  }
+
+  _ensureBuckets() {
+    if (this._bucketsReady) return;
+    const buckets = [];
+    for (let i = 0; i < 128; i++) {
+      buckets.push([]);
+    }
+    const patterns = this.tokenPatterns;
+    for (let i = 0; i < patterns.length; i++) {
+      const pat = patterns[i];
+      if (pat.type === 'TemplateMiddle' || pat.type === 'TemplateTail') {
+        continue;
+      }
+      const rawSrc = pat.regex && pat.regex.source ? String(pat.regex.source) : '';
+      const ignoreCase = !!(pat.regex && pat.regex.ignoreCase);
+      pat._literal = this._extractLiteral(rawSrc, ignoreCase);
+      const codes = this._analyzeLeadingChars(rawSrc, ignoreCase);
+      if (!codes) {
+        for (let b = 0; b < 128; b++) {
+          buckets[b].push(pat);
+        }
+      } else {
+        const seen = [];
+        for (let c = 0; c < codes.length; c++) {
+          const code = codes[c];
+          if (code >= 0 && code < 128 && seen.indexOf(code) < 0) {
+            seen.push(code);
+            buckets[code].push(pat);
+          }
+        }
+      }
+    }
+    this._firstCharBuckets = buckets;
+
+    const wsCodes = [32, 9, 10, 13];
+    const wsBits = [1, 2, 4, 8];
+    let wsMask = 0;
+    for (let w = 0; w < 4; w++) {
+      const code = wsCodes[w];
+      const bucket = buckets[code];
+      if (bucket.length > 0) {
+        let allSkip = true;
+        let anyMatches = false;
+        const chStr = String.fromCharCode(code);
+        for (let j = 0; j < bucket.length; j++) {
+          if (!bucket[j].skip) {
+            allSkip = false;
+            break;
+          }
+          if (bucket[j].regex.test(chStr)) {
+            anyMatches = true;
+          }
+        }
+        if (allSkip && anyMatches) {
+          wsMask |= wsBits[w];
+        }
+      }
+    }
+    this._pureWsMask = wsMask;
+
+    let hasParenComment = false;
+    const b40 = buckets[40];
+    for (let j = 0; j < b40.length; j++) {
+      const p40 = b40[j];
+      if (!p40._literal && p40.regex && p40.regex.source && String(p40.regex.source).indexOf(';') >= 0) {
+        hasParenComment = true;
+        break;
+      }
+    }
+    this._hasParenComment = hasParenComment;
+    this._bucketsReady = true;
+  }
+
+  _matchLiteralAt(input, pos, len, lit) {
+    const litLen = lit.length;
+    if (pos + litLen > len) return false;
+    for (let k = 0; k < litLen; k++) {
+      if (input.charCodeAt(pos + k) !== lit.charCodeAt(k)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _tokenizeChunk(chunk, baseOffset, isFinalChunk) {
+    const input = String(chunk || '');
+    const len = input.length;
+    let pos = 0;
+    const wsMask = this._pureWsMask;
+    const buckets = this._firstCharBuckets;
+    const isGenericNameType = (type) => (
+      type === 'Name' || type === 'NameChar' || type === 'NameStartChar'
+    );
+
+    while (pos < len) {
+      let ch = input.charCodeAt(pos);
+
+      if (this.charClassDepth === 0 && wsMask !== 0) {
+        if (
+          (ch === 32 && (wsMask & 1)) ||
+          (ch === 9 && (wsMask & 2)) ||
+          (ch === 10 && (wsMask & 4)) ||
+          (ch === 13 && (wsMask & 8))
+        ) {
+          pos++;
+          while (pos < len) {
+            ch = input.charCodeAt(pos);
+            if (
+              (ch === 32 && (wsMask & 1)) ||
+              (ch === 9 && (wsMask & 2)) ||
+              (ch === 10 && (wsMask & 4)) ||
+              (ch === 13 && (wsMask & 8))
+            ) {
+              pos++;
+            } else {
+              break;
+            }
+          }
+          this.position = baseOffset + pos;
+          continue;
         }
       }
 
-      const isGenericNameType = (type) => (
-        type === 'Name' || type === 'NameChar' || type === 'NameStartChar'
-      );
+      if (!isFinalChunk && this.templateDepth > 0 && ch === 125 && pos + 256 > len) {
+        return baseOffset + pos;
+      }
+
+      if (!isFinalChunk) {
+        if (ch === 47 && (pos + 1 >= len || (input.charCodeAt(pos + 1) === 42 && input.indexOf('*/', pos + 2) < 0))) {
+          return baseOffset + pos;
+        }
+        if (this._hasParenComment && ch === 40 && (pos + 1 >= len || (input.charCodeAt(pos + 1) === 59 && input.indexOf(';)', pos + 2) < 0))) {
+          return baseOffset + pos;
+        }
+        if (ch === 60 && (pos + 3 >= len || (input.charCodeAt(pos + 1) === 33 && input.charCodeAt(pos + 2) === 45 && input.charCodeAt(pos + 3) === 45 && input.indexOf('-->', pos + 4) < 0))) {
+          return baseOffset + pos;
+        }
+        if ((ch === 34 || ch === 39 || ch === 96) && input.indexOf(input[pos], pos + 1) < 0) {
+          return baseOffset + pos;
+        }
+      }
+
+      let bestPattern = null;
+      let bestLen = 0;
+      const candidates = [];
+      const remainingLen = len - pos;
+      let windowSize = remainingLen < 4096 ? remainingLen : 4096;
+      const startCh = input[pos];
+      if (startCh === '"' || startCh === "'" || startCh === String.fromCharCode(96)) {
+        let j = pos + 1;
+        while (j < len) {
+          const c = input[j];
+          if (c === '\\') {
+            j += 2;
+            continue;
+          }
+          if (c === startCh) {
+            j++;
+            break;
+          }
+          j++;
+        }
+        const needed = j - pos;
+        if (needed > windowSize) {
+          windowSize = needed < remainingLen ? needed : remainingLen;
+        }
+      } else if (startCh === '/') {
+        if (input[pos + 1] === '*') {
+          const closeComment = input.indexOf('*/', pos + 2);
+          const needed = closeComment >= 0 ? (closeComment + 2 - pos) : remainingLen;
+          if (needed > windowSize) {
+            windowSize = needed < remainingLen ? needed : remainingLen;
+          }
+        } else if (input[pos + 1] !== '/') {
+          const nlPos = input.indexOf('\n', pos + 1);
+          const needed = nlPos >= 0 ? (nlPos + 1 - pos) : remainingLen;
+          if (needed > windowSize) {
+            windowSize = needed < remainingLen ? needed : remainingLen;
+          }
+        }
+      }
+
+      const activePatterns = ch < 128 ? buckets[ch] : this.tokenPatterns;
 
       while (true) {
-        let remainingInput = this.input.substring(this.position, this.position + windowSize);
+        let remainingInput = null;
         bestPattern = null;
-        bestMatch = null;
+        bestLen = 0;
         candidates.length = 0;
 
-        for (const pattern of this.tokenPatterns) {
-          // Template spans are synthesized only when a closing brace ends the
-          // active interpolation. Their raw patterns must not consume ordinary
-          // braces from nested expressions.
+        for (let pi = 0; pi < activePatterns.length; pi++) {
+          const pattern = activePatterns[pi];
           if (pattern.type === 'TemplateMiddle' || pattern.type === 'TemplateTail') {
             continue;
           }
 
-          const regex = pattern.regex;
-          let match = remainingInput.match(regex);
-          while (match && match.index === 0 && match[0].length === windowSize && this.position + windowSize < this.input.length) {
-            const nextWindowSize = windowSize * 2;
-            windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
-            remainingInput = this.input.substring(this.position, this.position + windowSize);
-            match = remainingInput.match(regex);
+          let matchLen = 0;
+          const lit = pattern._literal;
+          if (lit && lit.length > 0 && !(this.templateDepth > 0 && pattern.type === 'TOKEN__7D_')) {
+            if (this._matchLiteralAt(input, pos, len, lit)) {
+              matchLen = lit.length;
+            }
+          } else {
+            if (remainingInput === null) {
+              remainingInput = windowSize === remainingLen
+                ? (pos === 0 ? input : input.slice(pos))
+                : input.slice(pos, pos + windowSize);
+            }
+            const regex = pattern.regex;
+            let match = remainingInput.match(regex);
+            while (match && match.index === 0 && match[0].length === windowSize && pos + windowSize < len) {
+              const nextWindowSize = windowSize * 2;
+              windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
+              remainingInput = input.slice(pos, pos + windowSize);
+              match = remainingInput.match(regex);
+            }
+            if (match && match.index === 0 && match[0].length > 0) {
+              matchLen = match[0].length;
+            }
           }
 
-          if (match && match.index === 0 && match[0].length > 0) {
+          if (matchLen > 0) {
             let effectivePattern = pattern;
-            let effectiveMatch = match;
-            // When parsing template expressions, disambiguate closing brace as template span boundary.
+            let effectiveLen = matchLen;
             if (this.templateDepth > 0
               && pattern.type === 'TOKEN__7D_'
               && this.currentTemplateBraceDepth() === 0) {
-              if (this.isTemplateSpanPattern(this.position, 'TemplateMiddle')) {
+              if (this.isTemplateSpanPattern(baseOffset + pos, 'TemplateMiddle')) {
                 const templateMiddle = this.tokenPatterns.find((candidate) => candidate.type === 'TemplateMiddle');
+                if (remainingInput === null) {
+                  remainingInput = input.slice(pos, pos + windowSize);
+                }
                 let templateMatch = templateMiddle
                   ? remainingInput.match(templateMiddle.regex)
                   : null;
-                while (templateMatch && templateMatch.index === 0 && templateMatch[0].length === windowSize && this.position + windowSize < this.input.length) {
+                while (templateMatch && templateMatch.index === 0 && templateMatch[0].length === windowSize && pos + windowSize < len) {
                   const nextWindowSize = windowSize * 2;
                   windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
-                  remainingInput = this.input.substring(this.position, this.position + windowSize);
+                  remainingInput = input.slice(pos, pos + windowSize);
                   templateMatch = remainingInput.match(templateMiddle.regex);
                 }
                 if (templateMatch && templateMatch.index === 0 && templateMatch[0].length > 0) {
                   effectivePattern = templateMiddle;
-                  effectiveMatch = templateMatch;
+                  effectiveLen = templateMatch[0].length;
                 }
-              } else if (this.isTemplateSpanPattern(this.position, 'TemplateTail')) {
+              } else if (this.isTemplateSpanPattern(baseOffset + pos, 'TemplateTail')) {
                 const templateTail = this.tokenPatterns.find((candidate) => candidate.type === 'TemplateTail');
+                if (remainingInput === null) {
+                  remainingInput = input.slice(pos, pos + windowSize);
+                }
                 let templateMatch = templateTail
                   ? remainingInput.match(templateTail.regex)
                   : null;
-                while (templateMatch && templateMatch.index === 0 && templateMatch[0].length === windowSize && this.position + windowSize < this.input.length) {
+                while (templateMatch && templateMatch.index === 0 && templateMatch[0].length === windowSize && pos + windowSize < len) {
                   const nextWindowSize = windowSize * 2;
                   windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
-                  remainingInput = this.input.substring(this.position, this.position + windowSize);
+                  remainingInput = input.slice(pos, pos + windowSize);
                   templateMatch = remainingInput.match(templateTail.regex);
                 }
                 if (templateMatch && templateMatch.index === 0 && templateMatch[0].length > 0) {
                   effectivePattern = templateTail;
-                  effectiveMatch = templateMatch;
+                  effectiveLen = templateMatch[0].length;
                 }
               }
             }
 
-            candidates.push({ pattern: effectivePattern, match: effectiveMatch });
-            if (!bestMatch
-                || effectiveMatch[0].length > bestMatch[0].length
-                || (effectiveMatch[0].length === bestMatch[0].length && effectivePattern.skip && !bestPattern.skip)
-                || (effectiveMatch[0].length === bestMatch[0].length
+            candidates.push({ pattern: effectivePattern, length: effectiveLen });
+            if (!bestPattern
+                || effectiveLen > bestLen
+                || (effectiveLen === bestLen && effectivePattern.skip && !bestPattern.skip)
+                || (effectiveLen === bestLen
                     && bestPattern
                     && isGenericNameType(bestPattern.type)
                     && !isGenericNameType(effectivePattern.type))) {
               bestPattern = effectivePattern;
-              bestMatch = effectiveMatch;
+              bestLen = effectiveLen;
             }
           }
         }
 
-        if (bestMatch || windowSize >= remainingLen) {
+        if (bestPattern || windowSize >= remainingLen) {
           break;
         }
         const nextWindowSize = windowSize * 2;
         windowSize = nextWindowSize < remainingLen ? nextWindowSize : remainingLen;
       }
 
-      // Inside character classes, prefer Char/CharCode/CharRange-like tokens
-      // over generic global terminals such as '?>' that can overmatch.
       if (this.charClassDepth > 0 && candidates.length > 0) {
-        const preferredTypes = new Set(['CharCodeRange', 'CharRange', 'CharCode', 'Char', 'TOKEN__5D_']);
-        const preferred = candidates.filter(c => preferredTypes.has(c.pattern.type));
-        if (preferred.length > 0) {
-          let localBest = preferred[0];
-          for (const c of preferred) {
-            if (c.match[0].length > localBest.match[0].length) {
+        let localBest = null;
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const c = candidates[ci];
+          const t = c.pattern.type;
+          if (t === 'CharCodeRange' || t === 'CharRange' || t === 'CharCode' || t === 'Char' || t === 'TOKEN__5D_') {
+            if (!localBest || c.length > localBest.length) {
               localBest = c;
             }
           }
+        }
+        if (localBest) {
           bestPattern = localBest.pattern;
-          bestMatch = localBest.match;
+          bestLen = localBest.length;
         }
       }
 
-      // If current input starts with whitespace and a skip token is available,
-      // prefer skipping whitespace first instead of consuming it as grammar data.
-      if (candidates.length > 0 && /^\s/.test(this.input.substring(this.position, this.position + 1))) {
-        const skipCandidates = candidates.filter(c => c.pattern.skip);
-        if (skipCandidates.length > 0) {
-          let localBest = skipCandidates[0];
-          for (const c of skipCandidates) {
-            if (c.match[0].length > localBest.match[0].length) {
+      if (candidates.length > 0 && (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 11)) {
+        let localBest = null;
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const c = candidates[ci];
+          if (c.pattern.skip) {
+            if (!localBest || c.length > localBest.length) {
               localBest = c;
             }
           }
+        }
+        if (localBest) {
           bestPattern = localBest.pattern;
-          bestMatch = localBest.match;
+          bestLen = localBest.length;
         }
       }
 
-      if (!bestMatch) {
-        throw new Error(`Unexpected character at position ${this.position}: '${this.input[this.position]}'`);
+      if (!bestPattern) {
+        if (!isFinalChunk) {
+          return baseOffset + pos;
+        }
+        throw new Error(`Unexpected character at position ${baseOffset + pos}: '${input[pos]}'`);
+      }
+
+      if (!isFinalChunk && !bestPattern.skip && pos + bestLen === len) {
+        return baseOffset + pos;
       }
 
       if (!bestPattern.skip) {
+        const val = bestPattern._literal && bestPattern._literal.length === bestLen
+          ? bestPattern._literal
+          : input.slice(pos, pos + bestLen);
         const matchedToken = {
           type: bestPattern.type,
-          value: bestMatch[0],
-          start: this.position,
-          end: this.position + bestMatch[0].length
+          value: val,
+          start: baseOffset + pos,
+          end: baseOffset + pos + bestLen
         };
         this.tokens.push(matchedToken);
 
@@ -234,9 +693,47 @@ class Lexer {
         }
       }
 
-      this.position += bestMatch[0].length;
+      pos += bestLen;
+      this.position = baseOffset + pos;
     }
-    
+    return baseOffset + pos;
+  }
+
+  tokenize() {
+    this._ensureBuckets();
+    const fullInput = String(this.input || '');
+    const fullLen = fullInput.length;
+    if (fullLen <= 512) {
+      this._tokenizeChunk(fullInput, 0, true);
+    } else {
+      let lineStart = 0;
+      let linesPerChunk = 1;
+      while (lineStart < fullLen) {
+        let searchFrom = lineStart;
+        let lineEnd = fullLen;
+        for (let l = 0; l < linesPerChunk; l++) {
+          const nlPos = fullInput.indexOf('\n', searchFrom);
+          if (nlPos < 0) {
+            lineEnd = fullLen;
+            break;
+          }
+          lineEnd = nlPos + 1;
+          searchFrom = lineEnd;
+          if (searchFrom >= fullLen) break;
+        }
+        const isFinal = lineEnd >= fullLen;
+        const nextPos = this._tokenizeChunk(fullInput.slice(lineStart, lineEnd), lineStart, isFinal);
+        if (nextPos < lineEnd && !isFinal) {
+          lineStart = nextPos;
+          linesPerChunk = linesPerChunk * 2;
+        } else {
+          lineStart = nextPos;
+          linesPerChunk = 1;
+        }
+      }
+    }
+
+    this.position = fullLen;
     // Add EOF token
     this.tokens.push({
       type: 'EOF',
@@ -244,7 +741,7 @@ class Lexer {
       start: this.position,
       end: this.position
     });
-    
+
     return this.tokens;
   }
 }
